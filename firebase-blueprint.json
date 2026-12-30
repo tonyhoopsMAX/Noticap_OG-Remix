@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public, zero-PII daily, weekly, or monthly competition score recording how many noisy notifications a user quietly held in NotiCap. Clients write FieldValue.serverTimestamp() for createdAt and updatedAt.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the competitor."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Short public nickname chosen by the user (2–30 characters, no email/PII)."
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "ISO country code or GLOBAL (2–10 characters)."
+        },
+        "periodType": {
+          "type": "string",
+          "enum": ["DAY", "WEEK", "MONTH"],
+          "description": "Competition window type."
+        },
+        "periodKey": {
+          "type": "string",
+          "description": "Day key (YYYY-MM-DD), ISO week key (YYYY-Www), or month key (YYYY-MM)."
+        },
+        "heldCount": {
+          "type": "integer",
+          "description": "Total notifications silently held during this period (0–100000)."
+        },
+        "allowedCount": {
+          "type": "integer",
+          "description": "Total notifications allowed through during this period (0–100000)."
+        },
+        "focusMinutes": {
+          "type": "integer",
+          "description": "Total completed calm Focus minutes during this period (0–100000)."
+        },
+        "streakDays": {
+          "type": "integer",
+          "description": "Current Focus streak in days (0–3650)."
+        },
+        "publicEntry": {
+          "type": "boolean",
+          "description": "Whether this score is visible on the live community leaderboard."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when score was last synced (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "countryCode",
+        "periodType",
+        "periodKey",
+        "heldCount",
+        "allowedCount",
+        "focusMinutes",
+        "streakDays",
+        "publicEntry",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudBackup": {
+      "title": "CloudBackup",
+      "description": "Private per-user NotiCap rules and settings JSON backup snapshot.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this backup."
+        },
+        "jsonPayload": {
+          "type": "string",
+          "description": "Serialized NotiCap JSON backup payload (<= 450000 chars)."
+        },
+        "appCount": {
+          "type": "integer",
+          "description": "Number of managed app rules in this backup (0–5000)."
+        },
+        "deviceLabel": {
+          "type": "string",
+          "description": "Device model label (1–80 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when backup was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when backup was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "jsonPayload",
+        "appCount",
+        "deviceLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboard_entries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "One competition score document per user per day/week/month (entryId = periodKey + '_' + userId)."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": {
+        "$ref": "#/entities/CloudBackup"
+      },
+      "description": "Private owner-only rules & settings backup documents."
+    }
+  }
+}

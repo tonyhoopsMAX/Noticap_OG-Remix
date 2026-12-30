@@ -1,0 +1,161 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything not explicitly permitted below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.displayName is string &&
+             data.displayName.size() >= 2 &&
+             data.displayName.size() <= 30 &&
+             data.countryCode is string &&
+             data.countryCode.size() >= 2 &&
+             data.countryCode.size() <= 10 &&
+             data.periodType in ['DAY', 'WEEK', 'MONTH'] &&
+             data.periodKey is string &&
+             data.periodKey.size() >= 7 &&
+             data.periodKey.size() <= 12 &&
+             data.periodKey.matches('^[0-9]{4}-([0-9]{2}-[0-9]{2}|W[0-9]{2}|[0-9]{2})$') &&
+             data.heldCount is int &&
+             data.heldCount >= 0 &&
+             data.heldCount <= 100000 &&
+             data.allowedCount is int &&
+             data.allowedCount >= 0 &&
+             data.allowedCount <= 100000 &&
+             data.focusMinutes is int &&
+             data.focusMinutes >= 0 &&
+             data.focusMinutes <= 100000 &&
+             data.streakDays is int &&
+             data.streakDays >= 0 &&
+             data.streakDays <= 3650 &&
+             data.publicEntry is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidCloudBackup(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.jsonPayload is string &&
+             data.jsonPayload.size() >= 2 &&
+             data.jsonPayload.size() <= 450000 &&
+             data.appCount is int &&
+             data.appCount >= 0 &&
+             data.appCount <= 5000 &&
+             data.deviceLabel is string &&
+             data.deviceLabel.size() >= 1 &&
+             data.deviceLabel.size() <= 80 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isOwnEntryId(entryId) {
+      return entryId.size() >= request.auth.uid.size() + 8 &&
+             entryId[entryId.size() - request.auth.uid.size() - 1 : entryId.size()] == '_' + request.auth.uid;
+    }
+
+    match /leaderboard_entries/{entryId} {
+      allow get: if isSignedIn() &&
+                    isValidId(entryId) &&
+                    (
+                      (resource == null && isOwnEntryId(entryId)) ||
+                      (resource != null && (existing().publicEntry == true || existing().userId == request.auth.uid))
+                    );
+
+      allow list: if isSignedIn() && resource.data.publicEntry == true;
+
+      allow create: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       isValidLeaderboardEntry(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       entryId == incoming().periodKey + '_' + request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'countryCode', 'periodType',
+                         'periodKey', 'heldCount', 'allowedCount',
+                         'focusMinutes', 'streakDays', 'publicEntry',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'countryCode', 'periodType',
+                         'periodKey', 'heldCount', 'allowedCount',
+                         'focusMinutes', 'streakDays', 'publicEntry',
+                         'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       isValidLeaderboardEntry(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().periodKey == existing().periodKey &&
+                       incoming().periodType == existing().periodType &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'countryCode', 'heldCount', 'allowedCount',
+                         'focusMinutes', 'streakDays', 'publicEntry', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       (
+                         (resource == null && isOwnEntryId(entryId)) ||
+                         (resource != null && existing().userId == request.auth.uid)
+                       );
+    }
+
+    match /users/{userId}/backups/{backupId} {
+      allow get, list: if isSignedIn() &&
+                          request.auth.uid == userId &&
+                          isValidId(backupId);
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(backupId) &&
+                       isValidCloudBackup(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'jsonPayload', 'appCount', 'deviceLabel', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'jsonPayload', 'appCount', 'deviceLabel', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(backupId) &&
+                       isValidCloudBackup(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'jsonPayload', 'appCount', 'deviceLabel', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(backupId);
+    }
+  }
+}

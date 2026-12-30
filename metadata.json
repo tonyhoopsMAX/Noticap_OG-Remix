@@ -1,0 +1,8 @@
+{
+  "name": "NotiCap OG",
+  "description": "Limit how many notifications each app can alert you with in a chosen time window so you stay focused without missing what matters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

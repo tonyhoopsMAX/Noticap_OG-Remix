@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">NotiCap OG</string>
+    <string name="qs_tile_label">NotiCap Focus</string>
+    <string name="splash_wordmark">NotiCap</string>
+    <string name="splash_tagline">Keep only what matters in your status bar.</string>
+    <string name="splash_icon_cd">NotiCap bell emblem</string>
+    <string name="widget_noticap_desc">Quick Pause/Resume and 30m Focus pill widget for NotiCap OG</string>
+</resources>
