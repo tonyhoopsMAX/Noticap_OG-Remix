@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Build-time fallbacks for the string resources that the Google Services Gradle
+  plugin would normally generate from app/google-services.json.
+
+  This repository intentionally does not commit a google-services.json (the
+  plugin runs with MissingGoogleServicesStrategy.WARN), so without these
+  placeholders the app fails to compile whenever code references a generated
+  resource (see GoogleSignInHelper, which reads R.string.default_web_client_id).
+
+  If you later commit a real google-services.json, the values it generates take
+  precedence over these defaults, so this file can simply be deleted.
+-->
+<resources>
+    <string name="default_web_client_id" translatable="false">000000000000-000000000000000000000000.apps.googleusercontent.com</string>
+</resources>

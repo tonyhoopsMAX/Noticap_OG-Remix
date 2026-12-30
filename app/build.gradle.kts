@@ -28,7 +28,8 @@ android {
       storeFile = file(keystorePath)
       val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
       storePassword = keystorePassword
-      keyAlias = "noticap"
+      // A PKCS12 keystore has no separate key password, so one value serves both.
+      keyAlias = System.getenv("KEY_ALIAS") ?: "noticap"
       keyPassword = keystorePassword
     }
     create("debugConfig") {

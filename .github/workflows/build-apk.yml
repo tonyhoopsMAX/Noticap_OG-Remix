@@ -29,6 +29,11 @@ on:
         required: false
         type: boolean
         default: true
+      publish_release:
+        description: "Publish the APK to GitHub Releases as a pre-release"
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -215,11 +220,30 @@ jobs:
           VERSION_NAME=${VERSION_NAME:-0.9.0-next}
           BUILD_TYPE="${{ inputs.build_type || 'debug' }}"
           APK_NAME="${APP_SLUG}-v${VERSION_NAME}-${BUILD_TYPE}.apk"
-          echo "app_name=$RAW_NAME" >> "$GITHUB_OUTPUT"
-          echo "app_slug=$APP_SLUG" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
-          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          RELEASE_TAG="next-v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}"
+          RELEASE_NAME="$RAW_NAME v$VERSION_NAME (build $GITHUB_RUN_NUMBER)"
+
+          # The release body is multi-line, so it has to use the heredoc form of
+          # GITHUB_OUTPUT; a plain key=value line cannot carry newlines.
+          {
+            echo "app_name=$RAW_NAME"
+            echo "app_slug=$APP_SLUG"
+            echo "version_name=$VERSION_NAME"
+            echo "build_type=$BUILD_TYPE"
+            echo "apk_name=$APK_NAME"
+            echo "release_tag=$RELEASE_TAG"
+            echo "release_name=$RELEASE_NAME"
+            echo "release_body<<NOTICAP_EOF"
+            echo "Pre-release build for testing."
+            echo ""
+            echo "- Build type: $BUILD_TYPE"
+            echo "- versionCode: $((GITHUB_RUN_NUMBER + 100))"
+            echo ""
+            echo "Signed with the stable key, so this installs **over** your existing $RAW_NAME build without uninstalling first."
+            echo ""
+            echo "**This is not a production release.**"
+            echo "NOTICAP_EOF"
+          } >> "$GITHUB_OUTPUT"
           echo "Building $RAW_NAME v$VERSION_NAME ($BUILD_TYPE)"
 
       - name: Ensure debug keystore exists
@@ -242,64 +266,110 @@ jobs:
             fi
           fi
 
+      - name: Persist the signing key so APKs update in place
+        if: github.event_name != 'pull_request'
+        run: |
+          # A brand-new key on every run means every APK carries a different signature, and
+          # Android then refuses to install it over the previous one ("App not installed").
+          # Persist the debug keystore in the repo so every build shares one key. The Android
+          # debug key is public by design (password "android"), so committing it leaks nothing.
+          if [ -s debug.keystore.base64 ]; then
+            echo "Stable signing key already committed - reusing it."
+            exit 0
+          fi
+          base64 -w 0 debug.keystore > debug.keystore.base64
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add debug.keystore.base64
+          git commit -m "ci: persist the signing keystore so APKs update in place [skip ci]"
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          echo "Committed a stable signing key; every build from now on reuses it."
+
       - name: Decode release keystore from secrets
         if: steps.meta.outputs.build_type == 'release'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::error::Release builds require the ANDROID_KEYSTORE_BASE64 repository secret."
-            exit 1
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            # Production key from secrets.
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+            if [ ! -s app/release.keystore ]; then
+              echo "::error::Decoded keystore is empty - ANDROID_KEYSTORE_BASE64 must hold the single-line base64 of the .jks file."
+              exit 1
+            fi
+            {
+              echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=noticap"
+            } >> "$GITHUB_ENV"
+            echo "Signing with the production keystore from secrets."
+          else
+            # No production keystore configured yet. Fall back to the stable beta key that is
+            # committed to the repo, so release builds still install over previous ones
+            # instead of failing outright.
+            cp debug.keystore app/release.keystore
+            {
+              echo "KEYSTORE_PASSWORD=android"
+              echo "KEY_ALIAS=androiddebugkey"
+            } >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set, so this release build is signed with the stable beta key (debug.keystore). Set the secret to switch to your production key."
           fi
-          # KEYSTORE_PATH is relative to the app module, so the keystore must land in app/.
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release.keystore
-          if [ ! -s app/release.keystore ]; then
-            echo "::error::Decoded keystore is empty - ANDROID_KEYSTORE_BASE64 must hold the single-line base64 of the .jks file."
-            exit 1
-          fi
-          echo "Decoded release keystore ($(wc -c < app/release.keystore) bytes) into app/release.keystore"
+          echo "Release keystore ready ($(wc -c < app/release.keystore) bytes)."
 
       - name: Run unit tests
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         # Report-only: a failing unit test must never block the APK the user needs to
         # install. The failure is surfaced loudly in the summary instead.
         continue-on-error: true
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace
+        run: |
+          set -o pipefail
+          mkdir -p build-logs
+          GRADLE_LOG_FILE=build-logs/testDebugUnitTest.log \
+            bash .github/scripts/gradle-log.sh ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace
 
       - name: Build Debug APK
         if: steps.meta.outputs.build_type == 'debug'
         run: |
           set -o pipefail
           mkdir -p build-logs
-          ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --stacktrace 2>&1 | tee build-logs/assembleDebug.log
+          GRADLE_LOG_FILE=build-logs/assembleDebug.log \
+            bash .github/scripts/gradle-log.sh ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --stacktrace
 
       - name: Collect build log
         if: always() && steps.meta.outputs.build_type == 'debug'
         run: |
-          # Write the Gradle output to the path the upload step below expects. Without
-          # this the artifact step warns "No files were found" on every single run.
+          # Keep the real Gradle output (written by gradle-log.sh into build-logs/) for the
+          # upload step below, and make sure the file exists even when Gradle died without
+          # printing anything.
           mkdir -p build-logs
-          if [ -s /tmp/assemble.log ]; then
-            cp /tmp/assemble.log build-logs/assembleDebug.log
-          else
+          if [ ! -s build-logs/assembleDebug.log ]; then
             echo "assembleDebug produced no output at all - Gradle died before running any task" \
               > build-logs/assembleDebug.log
           fi
 
-          # Emit the Gradle output as workflow commands so it surfaces in the run's
-          # annotations, which is the only part of the log reachable from this sandbox.
-          if [ ! -s build-logs/assembleDebug.log ]; then
+          if grep -q "produced no output at all" build-logs/assembleDebug.log; then
             echo "::error::assembleDebug produced no output at all - Gradle died before running any task"
             exit 0
           fi
-          echo "::group::assembleDebug output"
-          cat build-logs/assembleDebug.log
-          echo "::endgroup::"
-          # Also emit the error lines individually so they land in annotations.
-          grep -nE "^e: |error:|FAILURE|What went wrong|Caused by|Execution failed|> Task .*FAILED|A problem occurred|Could not|Unresolved" build-logs/assembleDebug.log \
+
+          # On success there is nothing to surface; the artifact upload is enough.
+          if grep -q "BUILD SUCCESSFUL" build-logs/assembleDebug.log; then
+            echo "Build log collected - BUILD SUCCESSFUL."
+            exit 0
+          fi
+
+          # Failure path. Emit the interesting lines individually so they land in
+          # annotations, which are the part of a failed run that is readable through
+          # the checks API.
+          grep -nE "^e: |error:|FAILURE|What went wrong|Caused by|Execution failed|> Task .*FAILED|A problem occurred|Could not resolve|Could not determine|Unresolved reference|OutOfMemory|BUILD FAILED" build-logs/assembleDebug.log \
             | head -40 | while IFS= read -r line; do
                 echo "::error::$line"
               done
+
+          # The final lines carry the Gradle summary (or a crash message); surface them too.
+          tail -n 10 build-logs/assembleDebug.log | while IFS= read -r line; do
+            echo "::error::[tail] $line"
+          done
 
       - name: Upload build log
         if: always() && steps.meta.outputs.build_type == 'debug'
@@ -314,7 +384,8 @@ jobs:
         if: steps.meta.outputs.build_type == 'release'
         env:
           KEYSTORE_PATH: release.keystore
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ env.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ env.KEY_ALIAS }}
         run: ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --stacktrace
 
       - name: Prepare named APK artifact
@@ -354,11 +425,16 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
 
-      - name: Attach APK to GitHub Release on tag push
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish APK to GitHub Releases as a pre-release
+        if: ${{ inputs.publish_release || startsWith(github.ref, 'refs/tags/') }}
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           files: ${{ steps.apk.outputs.apk_path }}
-          generate_release_notes: true
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: ${{ steps.meta.outputs.release_name }}
+          body: ${{ steps.meta.outputs.release_body }}
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
