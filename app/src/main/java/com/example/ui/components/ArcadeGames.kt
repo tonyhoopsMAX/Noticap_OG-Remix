@@ -1,25 +1,26 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -28,210 +29,337 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.LocalThemeVisualSpec
 import com.example.ui.theme.TelemetryMonoFamily
 import com.example.util.HolidayChime
 import com.example.util.HolidaySoundEngine
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.sin
+import kotlinx.coroutines.launch
 import kotlin.random.Random
 
+private data class StroopColor(
+    val name: String,
+    val color: Color,
+)
+
+private val stroopPalette = listOf(
+    StroopColor("MINT", Color(0xFF10B981)),
+    StroopColor("AMBER", Color(0xFFF59E0B)),
+    StroopColor("COBALT", Color(0xFF3B82F6)),
+    StroopColor("CORAL", Color(0xFFEF4444)),
+)
+
 /**
- * Mini-game 1: Orbit Gate
- * Tap precisely as the orbiting spark enters the calm gate arc to earn Calm Coins.
+ * Attention Game 1: Stroop Focus
+ * Tap the button that matches the INK COLOR of the word (not what the word reads).
+ * Builds selective attention and impulse control over a 30-second sprint.
  */
 @Composable
-fun OrbitGateGame(
+fun StroopFocusGame(
     onEarnCoins: (Int) -> Unit,
 ) {
-    var running by remember { mutableStateOf(false) }
-    var angle by remember { mutableStateOf(0f) }
-    var gateStart by remember { mutableStateOf(30f) }
-    var score by remember { mutableIntStateOf(0) }
-    var misses by remember { mutableIntStateOf(0) }
-    var feedback by remember { mutableStateOf("Tap the ring when the dot enters the highlighted gate.") }
+    val visualSpec = LocalThemeVisualSpec.current
+    val semantic = LocalSemanticColors.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(running, score) {
+    val roundDurationMs = 30_000L
+    var running by remember { mutableStateOf(false) }
+    var finished by remember { mutableStateOf(false) }
+    var remainingMs by remember { mutableLongStateOf(roundDurationMs) }
+    var wordIndex by remember { mutableIntStateOf(0) }
+    var inkIndex by remember { mutableIntStateOf(1) }
+    var score by remember { mutableIntStateOf(0) }
+    var streak by remember { mutableIntStateOf(0) }
+    var bestScore by remember { mutableIntStateOf(0) }
+    var lastCoinsEarned by remember { mutableIntStateOf(0) }
+    var flashState by remember { mutableIntStateOf(0) } // -1 wrong, 0 idle, 1 right
+
+    fun nextPrompt() {
+        val nextInk = Random.nextInt(stroopPalette.size)
+        var nextWord = Random.nextInt(stroopPalette.size)
+        // Always favor an incongruent word/ink mismatch for true focus training
+        if (nextWord == nextInk && Random.nextFloat() < 0.85f) {
+            nextWord = (nextInk + 1 + Random.nextInt(stroopPalette.size - 1)) % stroopPalette.size
+        }
+        inkIndex = nextInk
+        wordIndex = nextWord
+    }
+
+    fun startRound() {
+        score = 0
+        streak = 0
+        lastCoinsEarned = 0
+        remainingMs = roundDurationMs
+        finished = false
+        flashState = 0
+        nextPrompt()
+        running = true
+    }
+
+    LaunchedEffect(running) {
+        if (!running) return@LaunchedEffect
+        val startNanos = withFrameNanos { it }
         while (running) {
-            delay(16L)
-            val speed = 2.6f + (score * 0.25f).coerceAtMost(3.5f)
-            angle = (angle + speed) % 360f
+            val nowNanos = withFrameNanos { it }
+            val elapsedMs = (nowNanos - startNanos) / 1_000_000L
+            val left = (roundDurationMs - elapsedMs).coerceAtLeast(0L)
+            remainingMs = left
+            if (left <= 0L) {
+                running = false
+                finished = true
+                if (score > bestScore) bestScore = score
+                val coins = when {
+                    score >= 30 -> 8
+                    score >= 18 -> 5
+                    score >= 8 -> 3
+                    score >= 3 -> 2
+                    else -> 0
+                }
+                lastCoinsEarned = coins
+                if (coins > 0) {
+                    HolidaySoundEngine.play(HolidayChime.GAME_WIN)
+                    onEarnCoins(coins)
+                }
+            }
         }
     }
 
-    val primary = MaterialTheme.colorScheme.primary
-    val tertiary = MaterialTheme.colorScheme.tertiary
-    val outline = MaterialTheme.colorScheme.outlineVariant
+    val multiplier = when {
+        streak >= 8 -> 3
+        streak >= 4 -> 2
+        else -> 1
+    }
+
+    val cardBorderColor by animateColorAsState(
+        targetValue = when (flashState) {
+            1 -> semantic.allowed
+            -1 -> MaterialTheme.colorScheme.error
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(140),
+        label = "stroop_border",
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Score: $score",
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = TelemetryMonoFamily),
-                color = primary,
+                text = "SCORE $score · ×$multiplier",
+                style = MaterialTheme.typography.titleSmall.copy(fontFamily = TelemetryMonoFamily),
+                color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = "Tries left: ${(3 - misses).coerceAtLeast(0)}",
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = TelemetryMonoFamily),
+                text = if (running) "${"%.1f".format(remainingMs / 1000f)}s" else "BEST $bestScore",
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = TelemetryMonoFamily),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, outline),
+        LinearProgressIndicator(
+            progress = { (remainingMs.toFloat() / roundDurationMs.toFloat()).coerceIn(0f, 1f) },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp)
-                .pointerInput(running, angle, gateStart) {
-                    detectTapGestures {
-                        if (!running) {
-                            running = true
-                            misses = 0
-                            score = 0
-                            feedback = "Catch the gate!"
-                            return@detectTapGestures
-                        }
-                        val diff = abs(((angle - (gateStart + 25f) + 540f) % 360f) - 180f)
-                        if (diff <= 30f) {
-                            score++
-                            gateStart = Random.nextInt(0, 310).toFloat()
-                            HolidaySoundEngine.play(HolidayChime.GAME_COIN)
-                            if (score % 3 == 0) {
-                                onEarnCoins(3)
-                                feedback = "Clean gate! +3 ★"
-                            } else {
-                                onEarnCoins(1)
-                                feedback = "Nice catch! +1 ★"
-                            }
+                .height(6.dp)
+                .clip(RoundedCornerShape(999.dp)),
+        )
+
+        Surface(
+            shape = RoundedCornerShape(visualSpec.cardRadius),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(if (flashState != 0) 2.dp else visualSpec.borderWidth, cardBorderColor),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 26.dp, horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ThemeEyebrowLabel(
+                    text = if (running) "TAP THE INK COLOR" else if (finished) "ROUND COMPLETE" else "SELECTIVE ATTENTION",
+                )
+                if (finished) {
+                    Text(
+                        text = "$score PTS",
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontFamily = TelemetryMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (lastCoinsEarned > 0) {
+                            "Earned +$lastCoinsEarned ★ Calm Coins!"
                         } else {
-                            misses++
-                            if (misses >= 3) {
-                                running = false
-                                feedback = "Round ended ($score hits). Tap to play again!"
-                            } else {
-                                feedback = "Slightly off — wait for the gate."
+                            "Score 3+ to earn Calm Coins — try again!"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (lastCoinsEarned > 0) semantic.allowed else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        text = stroopPalette[wordIndex].name,
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 2.sp,
+                        color = stroopPalette[inkIndex].color,
+                    )
+                    Text(
+                        text = if (running) {
+                            if (streak >= 4) "Streak $streak — locked in!" else "Ignore the text, match the ink."
+                        } else {
+                            "30-second sprint · tap the color of the letters."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            stroopPalette.chunked(2).forEachIndexed { rowIdx, pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pair.forEachIndexed { colIdx, item ->
+                        val colorIdx = rowIdx * 2 + colIdx
+                        Surface(
+                            shape = RoundedCornerShape(visualSpec.buttonRadius),
+                            color = item.color.copy(alpha = if (running) 0.92f else 0.45f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 54.dp)
+                                .clip(RoundedCornerShape(visualSpec.buttonRadius))
+                                .clickable(enabled = running) {
+                                    if (colorIdx == inkIndex) {
+                                        streak++
+                                        val gain = when {
+                                            streak >= 8 -> 3
+                                            streak >= 4 -> 2
+                                            else -> 1
+                                        }
+                                        score += gain
+                                        flashState = 1
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        HolidaySoundEngine.play(HolidayChime.TAB_SOFT)
+                                    } else {
+                                        streak = 0
+                                        score = (score - 1).coerceAtLeast(0)
+                                        flashState = -1
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                    nextPrompt()
+                                    scope.launch {
+                                        delay(140L)
+                                        flashState = 0
+                                    }
+                                }
+                                .testTag("stroop_btn_${item.name.lowercase()}"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = item.name,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.2.sp,
+                                    ),
+                                    color = Color.White,
+                                )
                             }
                         }
                     }
                 }
-                .testTag("arcade_orbit_canvas"),
-        ) {
-            Canvas(modifier = Modifier.fillMaxWidth().height(210.dp)) {
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val r = size.minDimension * 0.34f
-                drawCircle(
-                    color = outline,
-                    radius = r,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = 14f),
-                )
-                drawArc(
-                    color = tertiary,
-                    startAngle = gateStart,
-                    sweepAngle = 50f,
-                    useCenter = false,
-                    topLeft = Offset(cx - r, cy - r),
-                    size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
-                    style = Stroke(width = 18f),
-                )
-                val rad = angle * PI.toFloat() / 180f
-                val dotX = cx + cos(rad) * r
-                val dotY = cy + sin(rad) * r
-                drawCircle(color = primary, radius = 15f, center = Offset(dotX, dotY))
             }
         }
 
-        Text(
-            text = feedback,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
         Button(
-            onClick = {
-                running = !running
-                if (running) {
-                    misses = 0
-                    score = 0
-                    feedback = "Tap the ring when the dot enters the highlighted gate."
-                }
-            },
+            onClick = { startRound() },
+            shape = RoundedCornerShape(visualSpec.buttonRadius),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .testTag("orbit_start_button"),
+                .testTag("stroop_start_button"),
         ) {
-            Text(if (running) "Pause Orbit" else "Start Orbit Gate")
+            Text(
+                when {
+                    running -> "Restart Sprint"
+                    finished -> "Play Again"
+                    else -> "Start 30s Focus Sprint"
+                },
+            )
         }
     }
 }
 
 /**
- * Mini-game 2: Blink Path
- * Watch the glowing tile pattern and repeat it from memory for Calm Coins.
+ * Attention Game 2: Schulte Grid (4×4)
+ * Classic peripheral-vision & concentration drill: tap 1 through 16 in order as fast as possible.
  */
 @Composable
-fun BlinkPathGame(
+fun SchulteGridGame(
     onEarnCoins: (Int) -> Unit,
 ) {
-    val sequence = remember { mutableStateListOf<Int>() }
-    var playerIdx by remember { mutableIntStateOf(0) }
-    var activeTile by remember { mutableIntStateOf(-1) }
-    var showingSequence by remember { mutableStateOf(false) }
-    var round by remember { mutableIntStateOf(0) }
-    var status by remember { mutableStateOf("Tap Start to memorize a calm 3-tile sequence.") }
+    val visualSpec = LocalThemeVisualSpec.current
+    val semantic = LocalSemanticColors.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
-    fun startNewGame() {
-        sequence.clear()
-        repeat(3) { sequence.add(Random.nextInt(0, 9)) }
-        round = 1
-        playerIdx = 0
-        showingSequence = true
-        status = "Watch closely…"
+    var numbers by remember { mutableStateOf((1..16).shuffled()) }
+    var nextTarget by remember { mutableIntStateOf(1) }
+    var running by remember { mutableStateOf(false) }
+    var solved by remember { mutableStateOf(false) }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+    var bestMs by remember { mutableLongStateOf(0L) }
+    var wrongTile by remember { mutableIntStateOf(-1) }
+    var lastCoins by remember { mutableIntStateOf(0) }
+
+    fun resetGrid(autoStart: Boolean) {
+        numbers = (1..16).shuffled()
+        nextTarget = 1
+        elapsedMs = 0L
+        solved = false
+        wrongTile = -1
+        lastCoins = 0
+        running = autoStart
     }
 
-    LaunchedEffect(showingSequence, round) {
-        if (!showingSequence) return@LaunchedEffect
-        delay(300L)
-        for (idx in sequence) {
-            activeTile = idx
-            HolidaySoundEngine.play(HolidayChime.TAB_SOFT)
-            delay(420L)
-            activeTile = -1
-            delay(180L)
+    LaunchedEffect(running) {
+        if (!running) return@LaunchedEffect
+        val startNanos = withFrameNanos { it }
+        while (running) {
+            val nowNanos = withFrameNanos { it }
+            elapsedMs = (nowNanos - startNanos) / 1_000_000L
         }
-        showingSequence = false
-        status = "Your turn (${sequence.size} steps)"
     }
-
-    val primary = MaterialTheme.colorScheme.primary
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -240,16 +368,206 @@ fun BlinkPathGame(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Text(
+                    text = if (solved) "DONE!" else "FIND: $nextTarget",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = TelemetryMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+            Text(
+                text = "${"%.2f".format(elapsedMs / 1000f)}s" + if (bestMs > 0L) " · BEST ${"%.1f".format(bestMs / 1000f)}s" else "",
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = TelemetryMonoFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            numbers.chunked(4).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    row.forEach { num ->
+                        val isCleared = num < nextTarget
+                        val isWrong = wrongTile == num
+                        val bgColor by animateColorAsState(
+                            targetValue = when {
+                                isWrong -> MaterialTheme.colorScheme.errorContainer
+                                isCleared -> semantic.allowed.copy(alpha = 0.16f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            animationSpec = tween(120),
+                            label = "schulte_cell_$num",
+                        )
+                        val borderColor = when {
+                            isWrong -> MaterialTheme.colorScheme.error
+                            isCleared -> semantic.allowed.copy(alpha = 0.5f)
+                            else -> MaterialTheme.colorScheme.outlineVariant
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = bgColor,
+                            border = BorderStroke(if (isWrong) 2.dp else 1.dp, borderColor),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 54.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = !solved && !isCleared) {
+                                    if (!running) running = true
+                                    if (num == nextTarget) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        HolidaySoundEngine.play(HolidayChime.TAB_SOFT)
+                                        if (nextTarget == 16) {
+                                            nextTarget = 17
+                                            running = false
+                                            solved = true
+                                            if (bestMs == 0L || elapsedMs < bestMs) bestMs = elapsedMs
+                                            val coins = when {
+                                                elapsedMs <= 16_000L -> 6
+                                                elapsedMs <= 26_000L -> 4
+                                                else -> 2
+                                            }
+                                            lastCoins = coins
+                                            HolidaySoundEngine.play(HolidayChime.GAME_WIN)
+                                            onEarnCoins(coins)
+                                        } else {
+                                            nextTarget++
+                                        }
+                                    } else {
+                                        wrongTile = num
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        scope.launch {
+                                            delay(220L)
+                                            if (wrongTile == num) wrongTile = -1
+                                        }
+                                    }
+                                }
+                                .testTag("schulte_cell_$num"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "$num",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = TelemetryMonoFamily,
+                                        fontWeight = if (isCleared) FontWeight.Normal else FontWeight.Bold,
+                                    ),
+                                    color = when {
+                                        isWrong -> MaterialTheme.colorScheme.onErrorContainer
+                                        isCleared -> semantic.allowed
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = if (solved) {
+                "Cleared 1–16 in ${"%.2f".format(elapsedMs / 1000f)}s! Earned +$lastCoins ★"
+            } else {
+                "Tap 1 → 16 in order. Keep your gaze near the center to spot numbers faster."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (solved) semantic.allowed else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        FilledTonalButton(
+            onClick = { resetGrid(autoStart = false) },
+            shape = RoundedCornerShape(visualSpec.buttonRadius),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("schulte_reset_button"),
+        ) {
+            Text(if (solved) "New Shuffled Grid" else "Shuffle Grid")
+        }
+    }
+}
+
+/**
+ * Attention Game 3: Signal Echo
+ * Working-memory & sustained-focus synth grid: watch the glowing LED pads and repeat the pattern.
+ */
+@Composable
+fun SignalEchoGame(
+    onEarnCoins: (Int) -> Unit,
+) {
+    val visualSpec = LocalThemeVisualSpec.current
+    val semantic = LocalSemanticColors.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    val sequence = remember { mutableStateListOf<Int>() }
+    var playerIdx by remember { mutableIntStateOf(0) }
+    var activeTile by remember { mutableIntStateOf(-1) }
+    var errorTile by remember { mutableIntStateOf(-1) }
+    var showingSequence by remember { mutableStateOf(false) }
+    var playbackTrigger by remember { mutableIntStateOf(0) }
+    var round by remember { mutableIntStateOf(0) }
+    var bestRound by remember { mutableIntStateOf(0) }
+    var lives by remember { mutableIntStateOf(2) }
+    var status by remember { mutableStateOf("Watch the LED sequence, then echo it back.") }
+
+    fun startNewGame() {
+        sequence.clear()
+        repeat(3) { sequence.add(Random.nextInt(0, 9)) }
+        round = 1
+        lives = 2
+        playerIdx = 0
+        errorTile = -1
+        showingSequence = true
+        playbackTrigger++
+        status = "Watch closely…"
+    }
+
+    LaunchedEffect(playbackTrigger) {
+        if (playbackTrigger == 0 || !showingSequence) return@LaunchedEffect
+        delay(320L)
+        for (idx in sequence) {
+            activeTile = idx
+            HolidaySoundEngine.play(HolidayChime.TAB_SOFT)
+            delay(380L)
+            activeTile = -1
+            delay(170L)
+        }
+        showingSequence = false
+        status = "Your turn · tap ${sequence.size} pads"
+    }
+
+    val primary = MaterialTheme.colorScheme.primary
+    val echoAccent = semantic.allowed
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Round: $round",
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = TelemetryMonoFamily),
+                text = "LVL $round · BEST $bestRound",
+                style = MaterialTheme.typography.titleSmall.copy(fontFamily = TelemetryMonoFamily),
                 color = primary,
             )
             Text(
-                text = status,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = if (sequence.isNotEmpty()) "LIVES: ${"●".repeat(lives)}${"○".repeat((2 - lives).coerceAtLeast(0))}" else "READY",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = TelemetryMonoFamily),
+                color = if (lives <= 1 && sequence.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
@@ -261,135 +579,97 @@ fun BlinkPathGame(
                 ) {
                     for (c in 0 until 3) {
                         val id = r * 3 + c
-                        val lit = activeTile == id
+                        val isLit = activeTile == id
+                        val isErr = errorTile == id
+                        val targetColor = when {
+                            isErr -> MaterialTheme.colorScheme.error
+                            isLit && showingSequence -> primary
+                            isLit -> echoAccent
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                        val bgColor by animateColorAsState(
+                            targetValue = targetColor,
+                            animationSpec = tween(100),
+                            label = "echo_pad_$id",
+                        )
+                        val padScale by animateFloatAsState(
+                            targetValue = if (isLit || isErr) 0.94f else 1f,
+                            animationSpec = spring(stiffness = 600f),
+                            label = "echo_scale_$id",
+                        )
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (lit) primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp),
+                            color = bgColor,
                             border = BorderStroke(
-                                1.dp,
-                                if (lit) primary else MaterialTheme.colorScheme.outlineVariant,
+                                width = if (isLit || isErr) 2.dp else 1.dp,
+                                color = when {
+                                    isErr -> MaterialTheme.colorScheme.error
+                                    isLit && showingSequence -> primary
+                                    isLit -> echoAccent
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                },
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(58.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .height(62.dp)
+                                .scale(padScale)
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable(enabled = !showingSequence && sequence.isNotEmpty()) {
                                     if (sequence[playerIdx] == id) {
+                                        activeTile = id
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         HolidaySoundEngine.play(HolidayChime.TAB_SOFT)
+                                        scope.launch {
+                                            delay(150L)
+                                            if (activeTile == id) activeTile = -1
+                                        }
                                         playerIdx++
                                         if (playerIdx >= sequence.size) {
+                                            if (round > bestRound) bestRound = round
                                             HolidaySoundEngine.play(HolidayChime.GAME_WIN)
                                             onEarnCoins(2)
                                             round++
                                             sequence.add(Random.nextInt(0, 9))
                                             playerIdx = 0
                                             showingSequence = true
-                                            status = "Round cleared! +2 ★"
+                                            status = "Level cleared! +2 ★ · watch next"
+                                            scope.launch {
+                                                delay(350L)
+                                                playbackTrigger++
+                                            }
                                         }
                                     } else {
-                                        status = "Missed step — tap Start to try again."
-                                        sequence.clear()
+                                        errorTile = id
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        scope.launch {
+                                            delay(260L)
+                                            if (errorTile == id) errorTile = -1
+                                        }
+                                        lives--
+                                        if (lives <= 0) {
+                                            status = "Signal lost at level $round — tap Start to retry."
+                                            sequence.clear()
+                                        } else {
+                                            playerIdx = 0
+                                            showingSequence = true
+                                            status = "Oops! 1 life left — replaying sequence…"
+                                            scope.launch {
+                                                delay(420L)
+                                                playbackTrigger++
+                                            }
+                                        }
                                     }
                                 }
-                                .testTag("blink_tile_$id"),
-                        ) {}
-                    }
-                }
-            }
-        }
-
-        FilledTonalButton(
-            onClick = { startNewGame() },
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .testTag("blink_start_button"),
-        ) {
-            Text(if (sequence.isEmpty()) "Start Blink Path" else "Restart Round")
-        }
-    }
-}
-
-/**
- * Mini-game 3: Hue Flow
- * Tap the 2x2 color tiles to balance them all to the same calm hue.
- */
-@Composable
-fun HueFlowGame(
-    onEarnCoins: (Int) -> Unit,
-) {
-    val palette = listOf(
-        Color(0xFF0284C7),
-        Color(0xFF0D9488),
-        Color(0xFF7C3AED),
-    )
-    var board by remember { mutableStateOf(listOf(0, 1, 2, 1, 0, 2)) }
-    var moves by remember { mutableIntStateOf(0) }
-    var solved by remember { mutableStateOf(false) }
-
-    fun resetBoard() {
-        board = List(6) { Random.nextInt(0, palette.size) }.let { list ->
-            if (list.distinct().size == 1) listOf(0, 1, 2, 0, 1, 2) else list
-        }
-        moves = 0
-        solved = false
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Match all 6 tiles to 1 hue",
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text(
-                text = "Moves: $moves",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = TelemetryMonoFamily),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (row in 0 until 2) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    for (col in 0 until 3) {
-                        val idx = row * 3 + col
-                        val color = palette[board[idx] % palette.size]
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = color,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(64.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(enabled = !solved) {
-                                    val next = board.toMutableList()
-                                    next[idx] = (next[idx] + 1) % palette.size
-                                    board = next
-                                    moves++
-                                    HolidaySoundEngine.play(HolidayChime.TAB_SOFT)
-                                    if (next.distinct().size == 1) {
-                                        solved = true
-                                        HolidaySoundEngine.play(HolidayChime.GAME_WIN)
-                                        onEarnCoins(3)
-                                    }
-                                }
-                                .testTag("hue_tile_$idx"),
+                                .testTag("echo_pad_$id"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.6f)),
+                                ThemeLedDot(
+                                    color = when {
+                                        isLit || isErr -> Color.White
+                                        else -> MaterialTheme.colorScheme.outline
+                                    },
+                                    size = if (isLit) 10.dp else 6.dp,
+                                    glow = isLit,
                                 )
                             }
                         }
@@ -398,23 +678,21 @@ fun HueFlowGame(
             }
         }
 
-        if (solved) {
-            Text(
-                text = "Balanced in $moves moves! +3 ★ earned.",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
+        Text(
+            text = status,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         OutlinedButton(
-            onClick = { resetBoard() },
+            onClick = { startNewGame() },
+            shape = RoundedCornerShape(visualSpec.buttonRadius),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .testTag("hue_shuffle_button"),
+                .testTag("echo_start_button"),
         ) {
-            Text(if (solved) "Play Again" else "Shuffle Tiles")
+            Text(if (sequence.isEmpty()) "Start Signal Echo" else "Restart Session")
         }
     }
 }

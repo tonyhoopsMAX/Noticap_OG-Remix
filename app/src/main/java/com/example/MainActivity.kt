@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.CapPreviewSummary
 import com.example.data.MainTab
+import com.example.data.UserPreset
 import com.example.data.firebase.findActivity
 import com.example.ui.components.AppQuickEditSheet
 import com.example.ui.components.ArcadeSheet
@@ -52,6 +53,7 @@ import com.example.ui.components.PostSetupChangelogWindow
 import com.example.ui.components.RuleTestSheet
 import com.example.ui.components.SplashIntroScreen
 import com.example.ui.components.TemporaryPassSheet
+import com.example.ui.components.UserPresetsSheet
 import com.example.ui.screens.AppDetailScreen
 import com.example.ui.screens.AppVersionScreen
 import com.example.ui.screens.AppsScreen
@@ -62,6 +64,7 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.NotiCapTheme
 import com.example.util.BiometricLockHelper
+import com.example.util.PresetsManager
 import com.example.viewmodel.NotiCapViewModel
 import kotlinx.coroutines.launch
 
@@ -74,7 +77,7 @@ class MainActivity : FragmentActivity() {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             NotiCapTheme(
                 themeMode = state.themeMode,
-                accentPalette = state.accentPalette,
+                designTheme = state.designTheme,
                 appLanguage = state.appLanguage,
                 fontStyle = state.appFontStyle,
             ) {
@@ -97,6 +100,20 @@ private fun NotiCapOgRoot(
     var showGuideSheet by rememberSaveable { mutableStateOf(false) }
     var showTermsSheet by rememberSaveable { mutableStateOf(false) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
+    var splashReplayKey by rememberSaveable { mutableStateOf(0) }
+    var splashRestartLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var openThemeStudioToken by rememberSaveable { mutableStateOf(0) }
+    var pendingExportPreset by androidx.compose.runtime.remember { mutableStateOf<UserPreset?>(null) }
+
+    val applyThemeAndRestart: (com.example.ui.theme.DesignTheme) -> Unit = { theme ->
+        val changed = theme != state.designTheme
+        viewModel.setDesignTheme(theme)
+        if (changed) {
+            splashRestartLabel = "Applying ${theme.label}…"
+            splashReplayKey += 1
+            showSplash = true
+        }
+    }
 
     val quickEditApp = quickEditAppId?.let { id -> state.apps.find { it.id == id } }
     val tempPassApp = tempPassAppId?.let { id -> state.apps.find { it.id == id } }
@@ -155,6 +172,42 @@ private fun NotiCapOgRoot(
         }
     }
 
+    val exportPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val target = pendingExportPreset
+        pendingExportPreset = null
+        if (uri != null && target != null) {
+            scope.launch {
+                val json = PresetsManager.exportPresetJson(target)
+                val ok = runCatching {
+                    activityContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    true
+                }.getOrDefault(false)
+                viewModel.showToast(if (ok) "Exported \"${target.name}\"" else "Could not write preset file")
+            }
+        }
+    }
+
+    val importPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val text = runCatching {
+                    activityContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+                if (text.isNullOrBlank()) {
+                    viewModel.showToast("Could not read preset file")
+                } else {
+                    viewModel.importPresetsFromJson(text)
+                }
+            }
+        }
+    }
+
     val postNotifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -180,12 +233,16 @@ private fun NotiCapOgRoot(
                 step = state.onboardingStep,
                 selectedLanguage = state.appLanguage,
                 selectedCountryCode = state.countryCode,
+                selectedTheme = state.designTheme,
                 checklist = state.checklist,
                 hyperOsProfile = state.hyperOsProfile,
                 activePreset = state.activePreset,
+                smartProfiles = state.smartProfiles,
                 onSelectLanguage = viewModel::setAppLanguage,
                 onSelectCountry = viewModel::setCountryCode,
+                onSelectDesignTheme = viewModel::setDesignTheme,
                 onApplyPreset = viewModel::applyCapPreset,
+                onUpdateSmartProfiles = viewModel::updateSmartProfiles,
                 onOpenGuide = { showGuideSheet = true },
                 onOpenTerms = { showTermsSheet = true },
                 onSetStep = viewModel::setOnboardingStep,
@@ -322,6 +379,12 @@ private fun NotiCapOgRoot(
                                             onPinClassicWidget = viewModel::pinClassicWidget,
                                             onOpenArcade = { viewModel.setArcadeSheetOpen(true) },
                                             onOpenLeaderboard = { viewModel.setLeaderboardSheetOpen(true) },
+                                            onOpenPresets = { viewModel.setPresetsSheetOpen(true) },
+                                            onOpenThemeStudio = {
+                                                openThemeStudioToken += 1
+                                                viewModel.selectTab(MainTab.SETTINGS)
+                                            },
+                                            onDismissWhatsNew = viewModel::dismissHomeWhatsNewCard,
                                         )
                                         MainTab.APPS -> AppsScreen(
                                             state = state,
@@ -365,6 +428,8 @@ private fun NotiCapOgRoot(
                                                 )
                                             },
                                             onOpenAppSettings = viewModel::openOriginatingAppSettings,
+                                            onOpenAppRules = viewModel::openAppDetail,
+                                            onOpenPresets = { viewModel.setPresetsSheetOpen(true) },
                                             onOpenUrl = viewModel::openHeldNotificationUrl,
                                             onCopiedText = viewModel::notifyCopiedNotificationText,
                                             onTogglePin = viewModel::toggleHeldPin,
@@ -391,6 +456,8 @@ private fun NotiCapOgRoot(
                                             onUpdateGlobalDefault = viewModel::updateGlobalDefault,
                                             onApplyGlobalToManual = viewModel::applyGlobalDefaultToManualApps,
                                             onApplyPreset = viewModel::applyCapPreset,
+                                            onUpdateSmartProfiles = viewModel::updateSmartProfiles,
+                                            onApplySmartProfilesNow = viewModel::applySmartProfilesNow,
                                             onSetRepeatBreakthrough = viewModel::setGlobalRepeatBreakthrough,
                                             onSetAutoPurgeDays = viewModel::setAutoPurgeDays,
                                             onSetHyperOsProfile = viewModel::setHyperOsProfile,
@@ -414,7 +481,7 @@ private fun NotiCapOgRoot(
                                             onSelectCountry = viewModel::setCountryCode,
                                             onSelectFontStyle = viewModel::setAppFontStyle,
                                             onSelectThemeMode = viewModel::setThemeMode,
-                                            onSelectAccentPalette = viewModel::setAccentPalette,
+                                            onSelectDesignTheme = applyThemeAndRestart,
                                             onSelectFestivalOverride = viewModel::setFestivalOverride,
                                             onSetInAppSounds = viewModel::setInAppSoundsEnabled,
                                             onSelectSoundPack = viewModel::setSoundPack,
@@ -428,6 +495,8 @@ private fun NotiCapOgRoot(
                                             onPinClassicWidget = viewModel::pinClassicWidget,
                                             onOpenCloudBackup = { viewModel.setCloudBackupSheetOpen(true) },
                                             onOpenAppVersion = { viewModel.setAppVersionScreenOpen(true) },
+                                            onOpenPresetsHub = { viewModel.setPresetsSheetOpen(true) },
+                                            openThemeStudioToken = openThemeStudioToken,
                                         )
                                     }
                                 }
@@ -567,6 +636,32 @@ private fun NotiCapOgRoot(
             )
         }
 
+        if (state.showPresetsSheet) {
+            UserPresetsSheet(
+                activeCapPreset = state.activePreset,
+                activeUserPresetId = state.activeUserPresetId,
+                userPresets = state.userPresets,
+                currentSmartProfiles = state.smartProfiles,
+                communityState = state.communityPresetsState,
+                onApplyCapPreset = viewModel::applyCapPreset,
+                onApplyUserPreset = viewModel::applyUserPreset,
+                onSaveUserPreset = viewModel::saveUserPreset,
+                onDeleteUserPreset = viewModel::deleteUserPreset,
+                onExportPreset = { preset ->
+                    pendingExportPreset = preset
+                    val safeName = preset.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "preset" }
+                    exportPresetLauncher.launch("noticap_preset_$safeName.json")
+                },
+                onImportFromFile = {
+                    importPresetLauncher.launch(arrayOf("application/json", "*/*"))
+                },
+                onImportFromJson = viewModel::importPresetsFromJson,
+                onFetchCommunity = viewModel::fetchCommunityPresets,
+                onOpenGitHubUrl = viewModel::openExternalUrl,
+                onDismiss = { viewModel.setPresetsSheetOpen(false) },
+            )
+        }
+
         if (showGuideSheet) {
             GuideHandbookSheet(
                 onDismiss = { showGuideSheet = false },
@@ -598,7 +693,13 @@ private fun NotiCapOgRoot(
             introMelodyEnabled = state.introMelodyEnabled,
             dailyQuote = state.dailyQuote,
             activeFestival = state.activeFestival,
-            onFinished = { showSplash = false },
+            durationMs = if (splashRestartLabel != null) 1800L else 2600L,
+            replayKey = splashReplayKey,
+            restartLabel = splashRestartLabel,
+            onFinished = {
+                showSplash = false
+                splashRestartLabel = null
+            },
         )
     }
 }

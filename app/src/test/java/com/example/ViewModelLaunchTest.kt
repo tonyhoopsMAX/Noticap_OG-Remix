@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.Notification
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppCategory
 import com.example.data.AppMode
 import com.example.data.CapPreset
 import com.example.data.FestivalModeOverride
@@ -11,10 +12,12 @@ import com.example.data.FestivalTheme
 import com.example.data.LimitWindow
 import com.example.data.MainTab
 import com.example.data.RecurringFocusSchedule
+import com.example.data.SmartProtectionProfiles
 import com.example.data.db.FilterVerdict
+import com.example.util.SmartRuleEngine
 import com.example.data.db.NotiCapRepository
 import com.example.data.db.StoredPreferences
-import com.example.ui.theme.AccentPalette
+import com.example.ui.theme.DesignTheme
 import com.example.ui.theme.AppFontStyle
 import com.example.ui.theme.ThemeMode
 import com.example.util.AppLanguage
@@ -57,7 +60,9 @@ class ViewModelLaunchTest {
 
             assertEquals(ThemeMode.SYSTEM, state.themeMode)
             assertTrue(ThemeMode.entries.contains(ThemeMode.AMOLED))
-            assertEquals(5, AccentPalette.entries.size)
+            assertEquals(DesignTheme.TACTILE_SYNTH, state.designTheme)
+            assertEquals(6, DesignTheme.entries.size)
+            assertEquals(DesignTheme.CLASSIC_OG, DesignTheme.fromStored("OCEAN"))
             assertEquals(8, AppFontStyle.entries.size)
             assertEquals(6, AppLanguage.entries.size)
             assertEquals(AppLanguage.ENGLISH, state.appLanguage)
@@ -241,7 +246,14 @@ class ViewModelLaunchTest {
 
         val pkg = "com.ubercab"
         val rule = repo.ensureRuleExists(pkg, 0, LimitWindow.DAY)
-        repo.dao.upsertRule(rule.copy(modeName = AppMode.MANUAL.name, limitCount = 0, repeatBreakthroughEnabled = false))
+        repo.dao.upsertRule(
+            rule.copy(
+                modeName = AppMode.MANUAL.name,
+                limitCount = 0,
+                alwaysAllowAll = false,
+                repeatBreakthroughEnabled = false,
+            ),
+        )
 
         val heldBefore = repo.evaluateIncomingNotification(
             sbnKey = "sbn_uber_1",
@@ -391,5 +403,189 @@ class ViewModelLaunchTest {
         val collapsed = heldEvents.firstOrNull { it.packageName == pkg }
         assertNotNull(collapsed)
         assertEquals(2, collapsed!!.duplicateCount)
+    }
+
+    @Test
+    fun `smart rule engine shields music playback and navigation even when non-ongoing`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val profiles = SmartProtectionProfiles()
+        assertEquals(6, profiles.activeShieldCount)
+
+        // Non-ongoing Spotify notification must still be bypassed so playback never pauses
+        val spotifyNotif = Notification.Builder(app, "default")
+            .setContentTitle("Spotify")
+            .setContentText("Now Playing — Track 1")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .build()
+        assertEquals(
+            "Media playback protected",
+            SmartRuleEngine.listenerBypassReason(
+                profiles = profiles,
+                packageName = "com.spotify.music",
+                notification = spotifyNotif,
+                isOngoing = false,
+                isClearable = true,
+            ),
+        )
+
+        // Media transport notification from any unknown player must also be shielded
+        val genericPlayer = Notification.Builder(app, "default")
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .build()
+        assertEquals(
+            "Media playback protected",
+            SmartRuleEngine.listenerBypassReason(
+                profiles = profiles,
+                packageName = "org.example.customplayer",
+                notification = genericPlayer,
+                isOngoing = false,
+                isClearable = true,
+            ),
+        )
+
+        // Progress/download alert is shielded by live activities profile
+        val progressNotif = Notification.Builder(app, "default")
+            .setProgress(100, 42, false)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .build()
+        assertEquals(
+            "Live activity protected",
+            SmartRuleEngine.listenerBypassReason(
+                profiles = profiles,
+                packageName = "org.example.downloader",
+                notification = progressNotif,
+                isOngoing = false,
+                isClearable = true,
+            ),
+        )
+
+        // When user turns off media shield, non-ongoing generic transport is no longer bypassed
+        val mediaOff = profiles.copy(protectMediaPlayback = false)
+        assertNull(
+            SmartRuleEngine.listenerBypassReason(
+                profiles = mediaOff,
+                packageName = "com.spotify.music",
+                notification = spotifyNotif,
+                isOngoing = false,
+                isClearable = true,
+            ),
+        )
+
+        // Category inference accurately detects Media & Navigation apps
+        assertEquals(AppCategory.MEDIA, SmartRuleEngine.inferCategory("com.spotify.music", "Spotify"))
+        assertEquals(AppCategory.MEDIA, SmartRuleEngine.inferCategory("com.google.android.apps.youtube.music", "YT Music"))
+        assertEquals(AppCategory.NAVIGATION, SmartRuleEngine.inferCategory("com.google.android.apps.maps", "Maps"))
+        assertEquals(AppCategory.VIDEO, SmartRuleEngine.inferCategory("com.google.android.youtube", "YouTube"))
+    }
+
+    @Test
+    fun `smart profiles protect media and live delivery while auto-bundling promo spam`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = NotiCapRepository(app)
+
+        // Simulate a previously misclassified Spotify rule
+        val oldSpotify = repo.ensureRuleExists("com.spotify.music", 1, LimitWindow.DAY)
+        repo.dao.upsertRule(
+            oldSpotify.copy(
+                categoryName = AppCategory.SOCIAL.name,
+                modeName = AppMode.MANUAL.name,
+                limitCount = 0,
+                alwaysAllowAll = false,
+            ),
+        )
+        val changed = repo.applySmartProfilesToInstalledApps(SmartProtectionProfiles())
+        assertTrue(changed >= 1)
+        val fixedSpotify = repo.dao.getRule("com.spotify.music")!!
+        assertEquals(AppCategory.MEDIA.name, fixedSpotify.categoryName)
+        assertEquals(AppMode.UNLIMITED.name, fixedSpotify.modeName)
+        assertTrue(fixedSpotify.alwaysAllowAll)
+
+        // Promo alert from shopping app should auto-bundle even if app still has quota
+        val shopPkg = "com.example.shopmart"
+        val shopRule = repo.ensureRuleExists(shopPkg, 5, LimitWindow.DAY)
+        repo.dao.upsertRule(shopRule.copy(limitCount = 5, modeName = AppMode.MANUAL.name))
+        val promoVerdict = repo.evaluateIncomingNotification(
+            sbnKey = "sbn_shop_promo_1",
+            packageName = shopPkg,
+            sender = "ShopMart",
+            preview = "Flash Sale! 50% off everything for a limited time",
+            category = Notification.CATEGORY_PROMO,
+        )
+        assertEquals(FilterVerdict.BUNDLE, promoVerdict.verdict)
+
+        // Live delivery alert should break through automatically via live activity shield
+        val deliveryVerdict = repo.evaluateIncomingNotification(
+            sbnKey = "sbn_shop_live_2",
+            packageName = shopPkg,
+            sender = "ShopMart",
+            preview = "Your package is out for delivery and arriving now",
+            category = Notification.CATEGORY_STATUS,
+        )
+        assertEquals(FilterVerdict.ALLOW, deliveryVerdict.verdict)
+
+        // Preset keeps Spotify & Maps Unlimited while capping Instagram
+        repo.ensureRuleExists("com.google.android.apps.maps", 1, LimitWindow.DAY)
+        repo.ensureRuleExists("com.instagram.android", 5, LimitWindow.DAY)
+        repo.applyCapPreset(CapPreset.MINIMAL)
+        assertEquals(AppMode.UNLIMITED.name, repo.dao.getRule("com.spotify.music")!!.modeName)
+        assertEquals(AppMode.UNLIMITED.name, repo.dao.getRule("com.google.android.apps.maps")!!.modeName)
+        assertEquals(1, repo.dao.getRule("com.instagram.android")!!.limitCount)
+    }
+
+    @Test
+    fun `user presets round-trip JSON and apply limits while respecting smart shields`() = runBlocking {
+        val custom = com.example.data.UserPreset(
+            id = "preset_deep_code",
+            name = "Deep Coding",
+            description = "Quiet social & games, keep Spotify safe",
+            author = "Tester",
+            messagingLimit = 4,
+            emailLimit = 3,
+            socialLimit = 0,
+            videoLimit = 1,
+            shoppingLimit = 0,
+            gameLimitPerWeek = 0,
+            globalDefaultLimit = 2,
+            globalDefaultWindow = LimitWindow.DAY,
+            smartProfiles = SmartProtectionProfiles(protectMediaPlayback = true, protectLiveActivities = true),
+        )
+
+        val encodedList = com.example.util.PresetsManager.encodeList(listOf(custom))
+        val decodedList = com.example.util.PresetsManager.decodeList(encodedList)
+        assertEquals(1, decodedList.size)
+        assertEquals("Deep Coding", decodedList.first().name)
+        assertEquals(4, decodedList.first().messagingLimit)
+
+        val exported = com.example.util.PresetsManager.exportPresetJson(custom)
+        val imported = com.example.util.PresetsManager.parseImportedPresets(exported)
+        assertEquals(1, imported.size)
+        assertEquals("Deep Coding", imported.first().name)
+        assertEquals(0, imported.first().socialLimit)
+
+        // Malformed JSON safely yields empty list
+        assertTrue(com.example.util.PresetsManager.parseImportedPresets("{invalid").isEmpty())
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = NotiCapRepository(app)
+        repo.ensureRuleExists("com.spotify.music", 2, LimitWindow.DAY)
+        repo.ensureRuleExists("com.instagram.android", 5, LimitWindow.DAY)
+        repo.applyUserPreset(custom)
+        assertEquals(AppMode.UNLIMITED.name, repo.dao.getRule("com.spotify.music")!!.modeName)
+        assertEquals(0, repo.dao.getRule("com.instagram.android")!!.limitCount)
+    }
+
+    @Test
+    fun `atomic duplicate counter increment accumulates accurately`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = com.example.data.db.NotiCapPreferences(app)
+        val before = prefs.getOnce().duplicatesSuppressedToday
+        prefs.incrementDuplicatesSuppressed(3)
+        prefs.incrementDuplicatesSuppressed(4)
+        assertEquals(before + 7, prefs.getOnce().duplicatesSuppressedToday)
+        // Non-positive delta is ignored
+        prefs.incrementDuplicatesSuppressed(0)
+        prefs.incrementDuplicatesSuppressed(-2)
+        assertEquals(before + 7, prefs.getOnce().duplicatesSuppressedToday)
     }
 }

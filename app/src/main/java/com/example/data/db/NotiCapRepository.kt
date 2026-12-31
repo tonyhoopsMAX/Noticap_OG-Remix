@@ -12,8 +12,13 @@ import com.example.data.CapPreviewSummary
 import com.example.data.ConfidenceLevel
 import com.example.data.LimitWindow
 import com.example.data.OverflowAction
+import com.example.data.SmartProtectionProfiles
 import com.example.data.SuggestionState
+import com.example.data.UserPreset
+import com.example.ui.theme.DesignTheme
+import com.example.ui.theme.ThemeMode
 import com.example.util.FocusAndStreakManager
+import com.example.util.SmartRuleEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
@@ -187,14 +192,26 @@ class NotiCapRepository(private val context: Context) {
                 !sender.equals("Notification", ignoreCase = true) &&
                 dao.countRecentEventsForSender(packageName, sender, timestampMs - 10L * 60_000L) >= 2
 
-            val isOtpOrRedacted = isSensitiveRedacted ||
-                (otpRegex.containsMatchIn(combinedText) && bankOtpKeywords.any { combinedText.contains(it) }) ||
+            val profiles = prefs.smartProfiles
+            val isMediaPkg = SmartRuleEngine.isMediaApp(packageName, rule.appName)
+            val isNavPkg = SmartRuleEngine.isNavigationOrLiveApp(packageName, rule.appName)
+            val explicitlyMuted = !rule.alwaysAllowAll &&
+                rule.modeName == AppMode.MANUAL.name &&
+                rule.limitCount == 0
+            val isPromoNoise = profiles.autoCapNoisyCategories &&
+                SmartRuleEngine.isPromoNoiseNotification(category, combinedText)
+            val isLiveTransitText = profiles.protectLiveActivities &&
+                !explicitlyMuted &&
+                SmartRuleEngine.isLiveDeliveryOrTransitText(combinedText)
+            val isOtpMatch = isSensitiveRedacted ||
+                SmartRuleEngine.isOtpOrBankingText(combinedText) ||
                 (isDefaultSmsApp && (
                     otpRegex.containsMatchIn(combinedText) ||
                         bankOtpKeywords.any { combinedText.contains(it) } ||
                         preview.isBlank() ||
                         preview == "New alert"
                     ))
+            val isOtpOrRedacted = profiles.protectOtpBanking && isOtpMatch
             if (isOtpOrRedacted) {
                 val todayKey = StoredPreferences.todayKey(timestampMs)
                 preferences.update { ed ->
@@ -215,25 +232,42 @@ class NotiCapRepository(private val context: Context) {
 
             val vipList = splitCsv(rule.vipContactsCsv)
             val keywordList = splitCsv(rule.priorityKeywordsCsv)
+            val isLiveCategory = category == Notification.CATEGORY_NAVIGATION ||
+                category == Notification.CATEGORY_PROGRESS ||
+                category == Notification.CATEGORY_LOCATION_SHARING ||
+                category == Notification.CATEGORY_SERVICE ||
+                category == Notification.CATEGORY_STATUS ||
+                category == Notification.CATEGORY_SYSTEM ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && category == Notification.CATEGORY_STOPWATCH) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && category == Notification.CATEGORY_WORKOUT)
+
             val exceptionReason: String? = when {
                 forceExceptionReason != null -> forceExceptionReason
-                category == Notification.CATEGORY_CALL -> "Incoming call"
-                category == Notification.CATEGORY_ALARM -> "Alarm"
-                isSensitiveRedacted -> "Protected sensitive / OTP alert"
-                rule.alwaysAllowAll || isAuthPkg -> "Banking / security always allowed"
+                profiles.protectCallsAlarms && category == Notification.CATEGORY_CALL -> "Incoming call"
+                profiles.protectCallsAlarms && category == Notification.CATEGORY_ALARM -> "Alarm"
+                profiles.protectCallsAlarms && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    category == Notification.CATEGORY_MISSED_CALL -> "Missed call"
+                profiles.protectMediaPlayback && (category == Notification.CATEGORY_TRANSPORT || (isMediaPkg && !isPromoNoise)) ->
+                    "Media / music playback shield"
+                profiles.protectLiveActivities && (isLiveCategory || (isNavPkg && !explicitlyMuted && !isPromoNoise) || isLiveTransitText) ->
+                    "Navigation / live activity shield"
+                profiles.protectOtpBanking && isSensitiveRedacted -> "Protected sensitive / OTP alert"
+                profiles.protectOtpBanking && isAuthPkg -> "Authenticator always allowed"
+                rule.alwaysAllowAll && !isPromoNoise -> "Always allowed"
                 inTempPass -> "Temporary Pass active"
                 vipList.any { sender.equals(it, ignoreCase = true) || sender.contains(it, ignoreCase = true) } -> "VIP contact"
                 keywordList.any { combinedText.contains(it.lowercase(Locale.getDefault())) } -> "Priority keyword"
-                otpRegex.containsMatchIn(combinedText) && bankOtpKeywords.any { combinedText.contains(it) } -> "OTP / Banking"
-                isDefaultSmsApp && (
+                profiles.protectOtpBanking && SmartRuleEngine.isOtpOrBankingText(combinedText) -> "OTP / Banking"
+                profiles.protectOtpBanking && isDefaultSmsApp && (
                     otpRegex.containsMatchIn(combinedText) ||
                         bankOtpKeywords.any { combinedText.contains(it) } ||
                         preview.isBlank() ||
                         preview == "New alert"
                     ) -> "SMS / OTP protection"
-                (category == Notification.CATEGORY_MESSAGE || category == Notification.CATEGORY_SOCIAL) &&
+                profiles.protectCallsAlarms &&
+                    (category == Notification.CATEGORY_MESSAGE || category == Notification.CATEGORY_SOCIAL) &&
                     (combinedText.contains("incoming call") || combinedText.contains("missed call")) -> "Incoming call"
-                repeatBreakthroughApplies -> "Repeat breakthrough (3+ in 10m)"
+                repeatBreakthroughApplies && !isPromoNoise -> "Repeat breakthrough (3+ in 10m)"
                 !prefs.masterEnabled -> "NotiCap paused"
                 else -> null
             }
@@ -308,11 +342,18 @@ class NotiCapRepository(private val context: Context) {
             }
             val verdict = when {
                 exceptionReason != null -> if (inFocus || !withinCap || inQuiet) FilterVerdict.EXCEPTION else FilterVerdict.ALLOW
+                isPromoNoise && effectiveOverflow == OverflowAction.HOLD -> FilterVerdict.BUNDLE
+                isPromoNoise -> verdictForOverflow(effectiveOverflow)
                 inFocus -> verdictForOverflow(effectiveOverflow)
                 inQuiet -> verdictForOverflow(effectiveOverflow)
                 withinCap -> FilterVerdict.ALLOW
                 isBurstStorm && effectiveOverflow == OverflowAction.HOLD -> FilterVerdict.HOLD
                 else -> verdictForOverflow(effectiveOverflow)
+            }
+            val effectiveHoldReason = if (isPromoNoise && exceptionReason == null) {
+                "Auto-bundled promo / marketing alert at $formattedTime"
+            } else {
+                resolvedReasonIfHeld
             }
             if (isBurstStorm && verdict != FilterVerdict.ALLOW && verdict != FilterVerdict.EXCEPTION) {
                 val todayKey = StoredPreferences.todayKey(timestampMs)
@@ -360,7 +401,7 @@ class NotiCapRepository(private val context: Context) {
                             timestampMs = timestampMs,
                             status = "DISMISSED",
                             inHeldInbox = false,
-                            holdReason = resolvedReasonIfHeld,
+                            holdReason = effectiveHoldReason,
                             channelTag = normalizedChannel,
                             payloadBytes = payloadBytes,
                             bitmapBytes = bitmapBytes,
@@ -369,7 +410,7 @@ class NotiCapRepository(private val context: Context) {
                             uidNetDeltaBytes = uidNetDeltaBytes,
                         ),
                     )
-                    DecisionResult(FilterVerdict.DISMISS, holdReason = resolvedReasonIfHeld, appName = rule.appName, heldEventId = id)
+                    DecisionResult(FilterVerdict.DISMISS, holdReason = effectiveHoldReason, appName = rule.appName, heldEventId = id)
                 }
                 FilterVerdict.BUNDLE -> {
                     val existing = dao.getLatestHeldForApp(packageName)
@@ -381,7 +422,7 @@ class NotiCapRepository(private val context: Context) {
                             count = nextCount,
                             preview = "$nextCount bundled alerts · latest from $sender: $preview",
                             ts = timestampMs,
-                            holdReason = resolvedReasonIfHeld,
+                            holdReason = effectiveHoldReason,
                             payloadDelta = payloadBytes,
                             bitmapDelta = bitmapBytes,
                             ramDelta = estimatedRamBytes,
@@ -390,7 +431,7 @@ class NotiCapRepository(private val context: Context) {
                         )
                         DecisionResult(
                             FilterVerdict.BUNDLE,
-                            holdReason = resolvedReasonIfHeld,
+                            holdReason = effectiveHoldReason,
                             appName = rule.appName,
                             bundledCount = nextCount,
                             heldEventId = existing.id,
@@ -407,7 +448,7 @@ class NotiCapRepository(private val context: Context) {
                                 status = "HELD",
                                 bundledCount = 1,
                                 inHeldInbox = true,
-                                holdReason = resolvedReasonIfHeld,
+                                holdReason = effectiveHoldReason,
                                 duplicateCount = 1,
                                 duplicateTimestampsCsv = timestampMs.toString(),
                                 channelTag = normalizedChannel,
@@ -418,7 +459,7 @@ class NotiCapRepository(private val context: Context) {
                                 uidNetDeltaBytes = uidNetDeltaBytes,
                             ),
                         )
-                        DecisionResult(FilterVerdict.BUNDLE, holdReason = resolvedReasonIfHeld, appName = rule.appName, bundledCount = 1, heldEventId = id)
+                        DecisionResult(FilterVerdict.BUNDLE, holdReason = effectiveHoldReason, appName = rule.appName, bundledCount = 1, heldEventId = id)
                     }
                 }
                 FilterVerdict.HOLD -> {
@@ -438,7 +479,7 @@ class NotiCapRepository(private val context: Context) {
                             dupCount = nextDupCount,
                             timestampsCsv = updatedTs.joinToString(","),
                             ts = timestampMs,
-                            holdReason = resolvedReasonIfHeld,
+                            holdReason = effectiveHoldReason,
                             payloadDelta = payloadBytes,
                             bitmapDelta = bitmapBytes,
                             ramDelta = estimatedRamBytes,
@@ -447,7 +488,7 @@ class NotiCapRepository(private val context: Context) {
                         )
                         DecisionResult(
                             FilterVerdict.HOLD,
-                            holdReason = resolvedReasonIfHeld,
+                            holdReason = effectiveHoldReason,
                             appName = rule.appName,
                             bundledCount = nextDupCount,
                             heldEventId = collapsible.id,
@@ -464,7 +505,7 @@ class NotiCapRepository(private val context: Context) {
                                 status = "HELD",
                                 bundledCount = 1,
                                 inHeldInbox = true,
-                                holdReason = resolvedReasonIfHeld,
+                                holdReason = effectiveHoldReason,
                                 duplicateCount = 1,
                                 duplicateTimestampsCsv = timestampMs.toString(),
                                 channelTag = normalizedChannel,
@@ -477,7 +518,7 @@ class NotiCapRepository(private val context: Context) {
                         )
                         DecisionResult(
                             FilterVerdict.HOLD,
-                            holdReason = resolvedReasonIfHeld,
+                            holdReason = effectiveHoldReason,
                             appName = rule.appName,
                             bundledCount = 1,
                             heldEventId = id,
@@ -653,12 +694,18 @@ class NotiCapRepository(private val context: Context) {
 
     suspend fun applyCapPreset(preset: CapPreset): Int = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        val profiles = preferences.getOnce().smartProfiles
         val rules = dao.getAllRulesOnce()
         val updated = rules.map { rule ->
-            val category = AppCategory.entries.firstOrNull { it.name == rule.categoryName } ?: AppCategory.SOCIAL
+            val category = SmartRuleEngine.inferCategory(rule.packageName, rule.appName)
             val isAuth = isAuthenticatorPackage(rule.packageName, rule.appName)
-            if (category == AppCategory.BANKING || isAuth) {
+            val autoShield = (profiles.protectOtpBanking && (category == AppCategory.BANKING || isAuth)) ||
+                (profiles.protectMediaPlayback && category == AppCategory.MEDIA) ||
+                (profiles.protectLiveActivities && category == AppCategory.NAVIGATION)
+
+            if (autoShield) {
                 rule.copy(
+                    categoryName = category.name,
                     modeName = AppMode.UNLIMITED.name,
                     alwaysAllowAll = true,
                     updatedAtMs = now,
@@ -672,7 +719,8 @@ class NotiCapRepository(private val context: Context) {
                         AppCategory.VIDEO -> Triple(AppMode.MANUAL, 2, LimitWindow.DAY)
                         AppCategory.SHOPPING -> Triple(AppMode.MANUAL, 1, LimitWindow.DAY)
                         AppCategory.GAME -> Triple(AppMode.MANUAL, 1, LimitWindow.WEEK)
-                        AppCategory.BANKING -> Triple(AppMode.UNLIMITED, 20, LimitWindow.DAY)
+                        AppCategory.MEDIA, AppCategory.NAVIGATION, AppCategory.BANKING ->
+                            Triple(AppMode.UNLIMITED, 20, LimitWindow.DAY)
                     }
                     CapPreset.STUDENT -> when (category) {
                         AppCategory.MESSAGING -> Triple(AppMode.MANUAL, 5, LimitWindow.DAY)
@@ -681,7 +729,8 @@ class NotiCapRepository(private val context: Context) {
                         AppCategory.VIDEO -> Triple(AppMode.MANUAL, 1, LimitWindow.DAY)
                         AppCategory.SHOPPING -> Triple(AppMode.MANUAL, 1, LimitWindow.DAY)
                         AppCategory.GAME -> Triple(AppMode.MANUAL, 1, LimitWindow.WEEK)
-                        AppCategory.BANKING -> Triple(AppMode.UNLIMITED, 20, LimitWindow.DAY)
+                        AppCategory.MEDIA, AppCategory.NAVIGATION, AppCategory.BANKING ->
+                            Triple(AppMode.UNLIMITED, 20, LimitWindow.DAY)
                     }
                     CapPreset.MINIMAL -> when (category) {
                         AppCategory.MESSAGING -> Triple(AppMode.MANUAL, 3, LimitWindow.DAY)
@@ -690,10 +739,12 @@ class NotiCapRepository(private val context: Context) {
                         AppCategory.VIDEO -> Triple(AppMode.MANUAL, 1, LimitWindow.DAY)
                         AppCategory.SHOPPING -> Triple(AppMode.MANUAL, 1, LimitWindow.DAY)
                         AppCategory.GAME -> Triple(AppMode.MANUAL, 1, LimitWindow.WEEK)
-                        AppCategory.BANKING -> Triple(AppMode.UNLIMITED, 20, LimitWindow.DAY)
+                        AppCategory.MEDIA, AppCategory.NAVIGATION, AppCategory.BANKING ->
+                            Triple(AppMode.UNLIMITED, 20, LimitWindow.DAY)
                     }
                 }
                 rule.copy(
+                    categoryName = category.name,
                     modeName = mode.name,
                     limitCount = limit,
                     windowName = window.name,
@@ -709,6 +760,7 @@ class NotiCapRepository(private val context: Context) {
         }
         preferences.update {
             it.setActivePreset(preset)
+            it.setActiveUserPresetId(null)
             it.setGlobalDefault(defLimit, defWin)
         }
         if (updated.isNotEmpty()) {
@@ -717,10 +769,92 @@ class NotiCapRepository(private val context: Context) {
         updated.size
     }
 
-    private fun isAuthenticatorPackage(pkg: String, appName: String): Boolean {
-        val key = "$pkg $appName".lowercase(Locale.getDefault())
-        return authenticatorKeywords.any { key.contains(it) }
+    suspend fun applyUserPreset(preset: UserPreset): Int = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val profiles = preset.smartProfiles
+        val rules = dao.getAllRulesOnce()
+        val updated = rules.map { rule ->
+            val category = SmartRuleEngine.inferCategory(rule.packageName, rule.appName)
+            val isAuth = isAuthenticatorPackage(rule.packageName, rule.appName)
+            val autoShield = (profiles.protectOtpBanking && (category == AppCategory.BANKING || isAuth)) ||
+                (profiles.protectMediaPlayback && category == AppCategory.MEDIA) ||
+                (profiles.protectLiveActivities && category == AppCategory.NAVIGATION)
+
+            if (autoShield) {
+                rule.copy(
+                    categoryName = category.name,
+                    modeName = AppMode.UNLIMITED.name,
+                    alwaysAllowAll = true,
+                    updatedAtMs = now,
+                )
+            } else {
+                val (limit, window) = when (category) {
+                    AppCategory.MESSAGING -> preset.messagingLimit to LimitWindow.DAY
+                    AppCategory.EMAIL -> preset.emailLimit to LimitWindow.DAY
+                    AppCategory.SOCIAL -> preset.socialLimit to LimitWindow.DAY
+                    AppCategory.VIDEO -> preset.videoLimit to LimitWindow.DAY
+                    AppCategory.SHOPPING -> preset.shoppingLimit to LimitWindow.DAY
+                    AppCategory.GAME -> preset.gameLimitPerWeek to LimitWindow.WEEK
+                    AppCategory.MEDIA, AppCategory.NAVIGATION, AppCategory.BANKING -> 20 to LimitWindow.DAY
+                }
+                rule.copy(
+                    categoryName = category.name,
+                    modeName = AppMode.MANUAL.name,
+                    limitCount = limit.coerceIn(0, 50),
+                    windowName = window.name,
+                    overflowActionName = OverflowAction.HOLD.name,
+                    alwaysAllowAll = false,
+                    updatedAtMs = now,
+                )
+            }
+        }
+        preferences.update {
+            it.setActivePreset(null)
+            it.setActiveUserPresetId(preset.id)
+            it.setSmartProfiles(profiles)
+            it.setGlobalDefault(preset.globalDefaultLimit.coerceIn(0, 50), preset.globalDefaultWindow)
+        }
+        if (updated.isNotEmpty()) {
+            dao.upsertRules(updated)
+        }
+        updated.size
     }
+
+    /**
+     * Re-evaluates installed apps against SmartProtectionProfiles so music, podcast,
+     * navigation, timer, and banking apps are shielded automatically without per-app editing.
+     */
+    suspend fun applySmartProfilesToInstalledApps(profiles: SmartProtectionProfiles): Int =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val rules = dao.getAllRulesOnce()
+            val changed = mutableListOf<AppRuleEntity>()
+            rules.forEach { rule ->
+                val cat = SmartRuleEngine.inferCategory(rule.packageName, rule.appName)
+                val shouldShield = (profiles.protectMediaPlayback && cat == AppCategory.MEDIA) ||
+                    (profiles.protectLiveActivities && cat == AppCategory.NAVIGATION) ||
+                    (profiles.protectOtpBanking && cat == AppCategory.BANKING)
+                if (shouldShield && (!rule.alwaysAllowAll || rule.modeName != AppMode.UNLIMITED.name || rule.categoryName != cat.name)) {
+                    changed.add(
+                        rule.copy(
+                            categoryName = cat.name,
+                            modeName = AppMode.UNLIMITED.name,
+                            alwaysAllowAll = true,
+                            updatedAtMs = now,
+                        ),
+                    )
+                } else if (rule.categoryName != cat.name && (cat == AppCategory.MEDIA || cat == AppCategory.NAVIGATION)) {
+                    changed.add(rule.copy(categoryName = cat.name, updatedAtMs = now))
+                }
+            }
+            if (changed.isNotEmpty()) {
+                dao.upsertRules(changed)
+            }
+            changed.size
+        }
+
+    private fun isAuthenticatorPackage(pkg: String, appName: String): Boolean =
+        SmartRuleEngine.isAuthenticatorApp(pkg, appName)
 
     suspend fun recomputeAutoRule(
         rule: AppRuleEntity,
@@ -860,11 +994,18 @@ class NotiCapRepository(private val context: Context) {
                 put("autoPurgeDays", prefs.autoPurgeDays)
                 put("repeatBreakthroughEnabled", prefs.repeatBreakthroughEnabled)
                 put("smartDigestEnabled", prefs.smartDigestEnabled)
+                put("protectMediaPlayback", prefs.smartProfiles.protectMediaPlayback)
+                put("protectLiveActivities", prefs.smartProfiles.protectLiveActivities)
+                put("protectOngoingServices", prefs.smartProfiles.protectOngoingServices)
+                put("protectCallsAlarms", prefs.smartProfiles.protectCallsAlarms)
+                put("protectOtpBanking", prefs.smartProfiles.protectOtpBanking)
+                put("autoCapNoisyCategories", prefs.smartProfiles.autoCapNoisyCategories)
                 put("biometricLockEnabled", prefs.biometricLockEnabled)
                 put("funExtrasEnabled", prefs.funExtrasEnabled)
                 put("onlineQuotesAndHolidaysEnabled", prefs.onlineQuotesAndHolidaysEnabled)
                 put("themeMode", prefs.themeMode.name)
-                put("accentPalette", prefs.accentPalette.name)
+                put("designTheme", prefs.designTheme.name)
+                put("accentPalette", prefs.designTheme.name)
                 put("appFontStyle", prefs.appFontStyle.name)
                 put("appLanguage", prefs.appLanguage.code)
                 put("countryCode", prefs.countryCode)
@@ -931,6 +1072,16 @@ class NotiCapRepository(private val context: Context) {
                 if (s.has("smartDigestEnabled")) {
                     ed.setSmartDigestEnabled(s.optBoolean("smartDigestEnabled", true))
                 }
+                ed.setSmartProfiles(
+                    SmartProtectionProfiles(
+                        protectMediaPlayback = s.optBoolean("protectMediaPlayback", true),
+                        protectLiveActivities = s.optBoolean("protectLiveActivities", true),
+                        protectOngoingServices = s.optBoolean("protectOngoingServices", true),
+                        protectCallsAlarms = s.optBoolean("protectCallsAlarms", true),
+                        protectOtpBanking = s.optBoolean("protectOtpBanking", true),
+                        autoCapNoisyCategories = s.optBoolean("autoCapNoisyCategories", true),
+                    ),
+                )
                 if (s.has("biometricLockEnabled")) {
                     ed.setBiometricLockEnabled(s.optBoolean("biometricLockEnabled", false))
                 }
@@ -950,6 +1101,14 @@ class NotiCapRepository(private val context: Context) {
                 }
                 if (s.has("calmCoins")) {
                     ed.setCalmCoins(s.optInt("calmCoins", 15))
+                }
+                if (s.has("themeMode")) {
+                    ThemeMode.entries.firstOrNull { it.name == s.optString("themeMode") }?.let { ed.setThemeMode(it) }
+                }
+                if (s.has("designTheme")) {
+                    ed.setDesignTheme(DesignTheme.fromStored(s.optString("designTheme")))
+                } else if (s.has("accentPalette")) {
+                    ed.setDesignTheme(DesignTheme.fromStored(s.optString("accentPalette")))
                 }
             }
         }
@@ -1072,28 +1231,25 @@ class NotiCapRepository(private val context: Context) {
         defaultLimit: Int,
         defaultWindow: LimitWindow,
     ): InferredAppDefaults {
-        val key = "$pkg $label".lowercase(Locale.getDefault())
-        return when {
-            key.contains("bank") || key.contains("pay") || key.contains("wallet") ||
-                key.contains("bkash") || key.contains("nagad") ||
-                authenticatorKeywords.any { key.contains(it) } ->
+        return when (SmartRuleEngine.inferCategory(pkg, label)) {
+            AppCategory.BANKING ->
                 InferredAppDefaults(AppCategory.BANKING, "bank", AppMode.UNLIMITED, 20, defaultWindow, "OTP,debited,security", true)
-            key.contains("whatsapp") || key.contains("telegram") || key.contains("signal") || key.contains("message") || key.contains("sms") ->
+            AppCategory.MEDIA ->
+                InferredAppDefaults(AppCategory.MEDIA, "play", AppMode.UNLIMITED, 20, defaultWindow, "", true)
+            AppCategory.NAVIGATION ->
+                InferredAppDefaults(AppCategory.NAVIGATION, "pin", AppMode.UNLIMITED, 20, defaultWindow, "arriving,eta,timer", true)
+            AppCategory.MESSAGING ->
                 InferredAppDefaults(AppCategory.MESSAGING, "chat", AppMode.MANUAL, maxOf(defaultLimit, 5), defaultWindow, "urgent,OTP,call me", false)
-            key.contains("mail") || key.contains("gmail") || key.contains("outlook") ->
+            AppCategory.EMAIL ->
                 InferredAppDefaults(AppCategory.EMAIL, "mail", AppMode.MANUAL, maxOf(defaultLimit, 4), defaultWindow, "invoice,flight,verification", false)
-            key.contains("youtube") || key.contains("tiktok") || key.contains("netflix") || key.contains("video") ->
+            AppCategory.VIDEO ->
                 InferredAppDefaults(AppCategory.VIDEO, "play", AppMode.AUTO, defaultLimit, defaultWindow, "", false)
-            key.contains("insta") || key.contains("facebook") || key.contains("snap") ||
-                key.contains("twitter") || key.contains("reddit") || key.contains("threads") ||
-                key.contains("bluesky") || key.contains("discord") || key.contains("barcelona") ->
+            AppCategory.SOCIAL ->
                 InferredAppDefaults(AppCategory.SOCIAL, "photo", AppMode.MANUAL, defaultLimit, defaultWindow, "", false)
-            key.contains("shop") || key.contains("amazon") || key.contains("daraz") || key.contains("store") || key.contains("ali") ->
+            AppCategory.SHOPPING ->
                 InferredAppDefaults(AppCategory.SHOPPING, "bag", AppMode.MANUAL, 1, LimitWindow.DAY, "delivered,out for delivery", false)
-            key.contains("game") || key.contains("clash") || key.contains("pubg") || key.contains("cod") || key.contains("minecraft") ->
+            AppCategory.GAME ->
                 InferredAppDefaults(AppCategory.GAME, "game", AppMode.MANUAL, 1, LimitWindow.WEEK, "", false)
-            else ->
-                InferredAppDefaults(AppCategory.SOCIAL, "chat", AppMode.MANUAL, defaultLimit, defaultWindow, "", false)
         }
     }
 

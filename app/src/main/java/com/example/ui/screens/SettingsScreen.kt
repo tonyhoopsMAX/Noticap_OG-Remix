@@ -51,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,13 +67,17 @@ import com.example.data.FestivalModeOverride
 import com.example.data.HyperOsProfile
 import com.example.data.LimitWindow
 import com.example.data.NotiCapUiState
+import com.example.data.SmartProtectionProfiles
 import com.example.data.SoundPack
 import com.example.ui.components.ExpressiveSectionLabel
 import com.example.ui.components.ExpressiveSettingRow
 import com.example.ui.components.ExpressiveSettingSwitchRow
 import com.example.ui.components.SegmentedPosition
-import com.example.ui.theme.AccentPalette
+import com.example.ui.components.SmartRuleProfilesCard
+import com.example.ui.components.ThemeCanvasBackdrop
+import com.example.ui.components.ThemeEyebrowLabel
 import com.example.ui.theme.AppFontStyle
+import com.example.ui.theme.DesignTheme
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.ThemeMode
 import com.example.util.AppLanguage
@@ -86,6 +91,8 @@ fun SettingsScreen(
     onUpdateGlobalDefault: (Int, LimitWindow) -> Unit,
     onApplyGlobalToManual: () -> Unit,
     onApplyPreset: (CapPreset) -> Unit,
+    onUpdateSmartProfiles: ((SmartProtectionProfiles) -> SmartProtectionProfiles) -> Unit = {},
+    onApplySmartProfilesNow: () -> Unit = {},
     onSetRepeatBreakthrough: (Boolean) -> Unit,
     onSetAutoPurgeDays: (Int) -> Unit,
     onSetHyperOsProfile: (HyperOsProfile) -> Unit,
@@ -103,7 +110,7 @@ fun SettingsScreen(
     onSelectCountry: (String) -> Unit,
     onSelectFontStyle: (AppFontStyle) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
-    onSelectAccentPalette: (AccentPalette) -> Unit,
+    onSelectDesignTheme: (DesignTheme) -> Unit,
     onSelectFestivalOverride: (FestivalModeOverride) -> Unit,
     onSetInAppSounds: (Boolean) -> Unit,
     onSelectSoundPack: (SoundPack) -> Unit,
@@ -117,10 +124,20 @@ fun SettingsScreen(
     onPinClassicWidget: () -> Unit,
     onOpenCloudBackup: () -> Unit,
     onOpenAppVersion: () -> Unit,
+    onOpenPresetsHub: () -> Unit = {},
+    openThemeStudioToken: Int = 0,
 ) {
     val semantic = LocalSemanticColors.current
     val strings = LocalAppStrings.current
     var activeSheet by rememberSaveable { mutableStateOf<SettingsSheetType?>(null) }
+    var lastHandledThemeToken by rememberSaveable { mutableStateOf(0) }
+
+    LaunchedEffect(openThemeStudioToken) {
+        if (openThemeStudioToken > lastHandledThemeToken) {
+            lastHandledThemeToken = openThemeStudioToken
+            activeSheet = SettingsSheetType.THEME_STUDIO
+        }
+    }
 
     val checklistDone = state.checklist.completedCount(state.hyperOsProfile)
     val checklistTotal = state.checklist.totalCount(state.hyperOsProfile)
@@ -128,17 +145,24 @@ fun SettingsScreen(
     val hasBatteryWarning = !state.checklist.batteryNoRestrictions ||
         (state.hyperOsProfile.supportsAutostartSetting && !state.checklist.autostartEnabled)
 
+    ThemeCanvasBackdrop {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "settings_header") {
-            Text(
-                text = strings.settingsTitle,
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                ThemeEyebrowLabel(
+                    text = "CONTROL DECK",
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = strings.settingsTitle,
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
         }
 
         if (isListenerStopped) {
@@ -172,109 +196,19 @@ fun SettingsScreen(
                 ExpressiveSectionLabel(title = "Appearance & sound")
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // 4 Theme Modes + 5 Accent Palettes card
-                Surface(
-                    shape = RoundedCornerShape(
-                        topStart = 20.dp,
-                        topEnd = 20.dp,
-                        bottomStart = 6.dp,
-                        bottomEnd = 6.dp,
-                    ),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Palette,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Column {
-                                Text(
-                                    text = "Theme mode & accent palette",
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Text(
-                                    text = "${state.themeMode.label} · ${state.accentPalette.label}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ThemeMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = state.themeMode == mode,
-                                    onClick = { onSelectThemeMode(mode) },
-                                    label = { Text(mode.label, maxLines = 1) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("theme_chip_${mode.name.lowercase()}"),
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            AccentPalette.entries.forEach { palette ->
-                                val selected = state.accentPalette == palette
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectAccentPalette(palette) },
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clip(CircleShape)
-                                                .background(palette.previewSwatch),
-                                        )
-                                    },
-                                    label = { Text(palette.label) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("palette_chip_${palette.name.lowercase()}"),
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Seasonal theme override",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FestivalModeOverride.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = state.festivalOverride == mode,
-                                    onClick = { onSelectFestivalOverride(mode) },
-                                    label = { Text(mode.label) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                ExpressiveSettingRow(
+                    icon = Icons.Outlined.Palette,
+                    title = "Theme studio",
+                    subtitle = "${state.designTheme.label} · ${state.themeMode.label} · 6 designs",
+                    position = SegmentedPosition.TOP,
+                    iconBg = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    badgeText = "6",
+                    badgeBg = MaterialTheme.colorScheme.primaryContainer,
+                    badgeFg = MaterialTheme.colorScheme.primary,
+                    onClick = { activeSheet = SettingsSheetType.THEME_STUDIO },
+                    modifier = Modifier.testTag("settings_row_theme_studio"),
+                )
 
                 ExpressiveSettingRow(
                     icon = Icons.Outlined.Translate,
@@ -358,19 +292,42 @@ fun SettingsScreen(
             }
         }
 
+        // Smart Rule Profiles (Music/Media, Navigation, Ongoing, Calls, OTP, Promo Auto-Cap)
+        item(key = "group_smart_profiles") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ExpressiveSectionLabel(title = "Smart rule profiles")
+                SmartRuleProfilesCard(
+                    profiles = state.smartProfiles,
+                    onUpdateProfiles = onUpdateSmartProfiles,
+                    showApplyButton = true,
+                    onApplyNow = onApplySmartProfilesNow,
+                )
+            }
+        }
+
         // Protection, Focus, Privacy & OEM Keep-Alive
         item(key = "group_protection") {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 ExpressiveSectionLabel(title = "Protection, focus & privacy")
                 Spacer(modifier = Modifier.height(6.dp))
                 ExpressiveSettingRow(
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = "Presets Hub (custom & GitHub)",
+                    subtitle = "${state.userPresets.size} saved · Create, import JSON, or browse community packs",
+                    position = SegmentedPosition.TOP,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    onClick = onOpenPresetsHub,
+                    modifier = Modifier.testTag("settings_row_presets_hub"),
+                )
+                ExpressiveSettingRow(
                     icon = Icons.Outlined.Tune,
-                    title = "Presets & default cap",
+                    title = "Starter presets & default cap",
                     subtitle = buildString {
                         state.activePreset?.let { append("${it.label} preset · ") }
                         append("${state.globalDefaultLimit} / ${state.globalDefaultWindow.shortLabel} · auto-clean ${if (state.autoPurgeDays == 0) "Off" else "${state.autoPurgeDays}d"}")
                     },
-                    position = SegmentedPosition.TOP,
+                    position = SegmentedPosition.MIDDLE,
                     iconBg = MaterialTheme.colorScheme.surfaceContainerHigh,
                     iconTint = MaterialTheme.colorScheme.onSurface,
                     onClick = { activeSheet = SettingsSheetType.RULES_PRESETS },
@@ -615,6 +572,7 @@ fun SettingsScreen(
             }
         }
     }
+    }
 
     val openSheet = activeSheet
     if (openSheet != null) {
@@ -633,6 +591,10 @@ fun SettingsScreen(
             onSelectLanguage = onSelectLanguage,
             onSelectFontStyle = onSelectFontStyle,
             onSelectCountry = onSelectCountry,
+            onSelectThemeMode = onSelectThemeMode,
+            onSelectDesignTheme = onSelectDesignTheme,
+            onSelectFestivalOverride = onSelectFestivalOverride,
+            onOpenPresetsHub = onOpenPresetsHub,
         )
     }
 }

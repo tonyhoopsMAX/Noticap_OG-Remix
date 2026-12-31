@@ -100,13 +100,15 @@ fun SplashIntroScreen(
     activeFestival: FestivalProfile,
     onFinished: () -> Unit,
     durationMs: Long = 2600L,
+    replayKey: Int = 0,
+    restartLabel: String? = null,
 ) {
     if (!visible) return
 
     val strings = LocalAppStrings.current
-    var started by remember { mutableStateOf(false) }
-    var quoteVisible by remember { mutableStateOf(false) }
-    var dismissed by remember { mutableStateOf(false) }
+    var started by remember(replayKey) { mutableStateOf(false) }
+    var quoteVisible by remember(replayKey) { mutableStateOf(false) }
+    var dismissed by remember(replayKey) { mutableStateOf(false) }
 
     fun finishOnce() {
         if (!dismissed) {
@@ -115,15 +117,15 @@ fun SplashIntroScreen(
         }
     }
 
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, replayKey) {
         if (!visible) return@LaunchedEffect
         started = true
-        if (introMelodyEnabled) {
+        if (introMelodyEnabled && replayKey == 0) {
             HolidaySoundEngine.play(HolidayChime.INTRO_MELODY)
         }
-        delay(420L)
+        delay(if (restartLabel != null) 220L else 420L)
         quoteVisible = true
-        delay((durationMs - 420L).coerceAtLeast(900L))
+        delay((durationMs - if (restartLabel != null) 220L else 420L).coerceAtLeast(800L))
         finishOnce()
     }
 
@@ -168,10 +170,8 @@ fun SplashIntroScreen(
     val tertiary = MaterialTheme.colorScheme.tertiary
     val festivalAccent = activeFestival.accentTint
 
-    Box(
+    ThemeCanvasBackdrop(
         modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -268,38 +268,35 @@ fun SplashIntroScreen(
                         style = Stroke(width = 3f),
                     )
 
-                    // Scalloped 12-lobe halo
-                    rotate(degrees = haloSpin, pivot = Offset(cx, cy)) {
-                        val path = Path()
-                        val points = 72
-                        val rHalo = baseR * 1.18f
-                        for (i in 0..points) {
-                            val a = (i.toFloat() / points) * (2f * PI.toFloat())
-                            val wave = sin(a * 12f) * (baseR * 0.06f)
-                            val x = cx + cos(a) * (rHalo + wave)
-                            val y = cy + sin(a) * (rHalo + wave)
-                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    // Calibration tick ring + subtle aura matching Tactile Synth hardware feel
+                    rotate(degrees = haloSpin * 0.4f, pivot = Offset(cx, cy)) {
+                        val ticks = 24
+                        val rInner = baseR * 1.12f
+                        val rOuter = baseR * 1.24f
+                        for (i in 0 until ticks) {
+                            val a = (i.toFloat() / ticks) * (2f * PI.toFloat())
+                            val major = i % 6 == 0
+                            val x1 = cx + cos(a) * rInner
+                            val y1 = cy + sin(a) * rInner
+                            val x2 = cx + cos(a) * (if (major) rOuter * 1.04f else rOuter * 0.96f)
+                            val y2 = cy + sin(a) * (if (major) rOuter * 1.04f else rOuter * 0.96f)
+                            drawLine(
+                                color = if (major) primary.copy(alpha = 0.65f) else primary.copy(alpha = 0.24f),
+                                start = Offset(x1, y1),
+                                end = Offset(x2, y2),
+                                strokeWidth = if (major) 3.5f else 2f,
+                            )
                         }
-                        path.close()
-                        drawPath(
-                            path = path,
-                            color = primary.copy(alpha = 0.14f),
-                        )
-                        drawPath(
-                            path = path,
-                            color = primary.copy(alpha = 0.32f),
-                            style = Stroke(width = 2.5f),
-                        )
                     }
                 }
 
-                // Bell Emblem Card
+                // Matte 3D Bell Emblem Card
                 Surface(
-                    shape = RoundedCornerShape(36.dp),
+                    shape = RoundedCornerShape(30.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 10.dp,
-                    border = BorderStroke(1.5.dp, primary.copy(alpha = 0.24f)),
+                    tonalElevation = 2.dp,
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(1.5.dp, primary.copy(alpha = 0.36f)),
                     modifier = Modifier.size(126.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -381,7 +378,29 @@ fun SplashIntroScreen(
                 textAlign = TextAlign.Center,
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            if (!restartLabel.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ThemeLedDot(color = primary, size = 7.dp, glow = true)
+                        Text(
+                            text = restartLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
 
             // Staggered Daily Quote card
             AnimatedVisibility(

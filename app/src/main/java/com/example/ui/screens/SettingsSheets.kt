@@ -42,16 +42,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.CapPreset
+import com.example.data.FestivalModeOverride
 import com.example.data.HyperOsProfile
 import com.example.data.LimitWindow
 import com.example.data.NotiCapUiState
+import com.example.ui.components.SettingsThemeGalleryCard
+import com.example.ui.components.ThemeEyebrowLabel
 import com.example.ui.theme.AppFontStyle
+import com.example.ui.theme.DesignTheme
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.fontPairForStyle
 import com.example.util.AppLanguage
 import com.example.util.SupportedCountries
 
 enum class SettingsSheetType {
+    THEME_STUDIO,
     RULES_PRESETS,
     KEEP_ALIVE_OEM,
     LANGUAGE_FONT,
@@ -74,6 +80,10 @@ fun SettingsDetailSheet(
     onSelectLanguage: (AppLanguage) -> Unit = {},
     onSelectFontStyle: (AppFontStyle) -> Unit = {},
     onSelectCountry: (String) -> Unit = {},
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
+    onSelectDesignTheme: (DesignTheme) -> Unit = {},
+    onSelectFestivalOverride: (FestivalModeOverride) -> Unit = {},
+    onOpenPresetsHub: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -91,12 +101,25 @@ fun SettingsDetailSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             when (sheetType) {
+                SettingsSheetType.THEME_STUDIO -> ThemeStudioSheetContent(
+                    state = state,
+                    onSelectThemeMode = onSelectThemeMode,
+                    onSelectDesignTheme = { theme ->
+                        onDismiss()
+                        onSelectDesignTheme(theme)
+                    },
+                    onSelectFestivalOverride = onSelectFestivalOverride,
+                )
                 SettingsSheetType.RULES_PRESETS -> RulesPresetsSheetContent(
                     state = state,
                     onUpdateGlobalDefault = onUpdateGlobalDefault,
                     onApplyGlobalToManual = onApplyGlobalToManual,
                     onApplyPreset = onApplyPreset,
                     onSetAutoPurgeDays = onSetAutoPurgeDays,
+                    onOpenPresetsHub = {
+                        onDismiss()
+                        onOpenPresetsHub()
+                    },
                 )
                 SettingsSheetType.KEEP_ALIVE_OEM -> KeepAliveOemSheetContent(
                     state = state,
@@ -119,14 +142,64 @@ fun SettingsDetailSheet(
 }
 
 @Composable
+private fun ThemeStudioSheetContent(
+    state: NotiCapUiState,
+    onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectDesignTheme: (DesignTheme) -> Unit,
+    onSelectFestivalOverride: (FestivalModeOverride) -> Unit,
+) {
+    Text("Theme Studio", style = MaterialTheme.typography.headlineSmall)
+    Text(
+        text = "Choose one of 6 visual themes with its own System, Light, Dark, and AMOLED modes. Switching designs refreshes the app from the splash screen.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    SettingsThemeGalleryCard(
+        selectedMode = state.themeMode,
+        selectedTheme = state.designTheme,
+        onSelectMode = onSelectThemeMode,
+        onSelectTheme = onSelectDesignTheme,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ThemeEyebrowLabel(text = "Seasonal theme override")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FestivalModeOverride.entries.forEach { mode ->
+                FilterChip(
+                    selected = state.festivalOverride == mode,
+                    onClick = { onSelectFestivalOverride(mode) },
+                    label = { Text(mode.label) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun RulesPresetsSheetContent(
     state: NotiCapUiState,
     onUpdateGlobalDefault: (Int, LimitWindow) -> Unit,
     onApplyGlobalToManual: () -> Unit,
     onApplyPreset: (CapPreset) -> Unit,
     onSetAutoPurgeDays: (Int) -> Unit,
+    onOpenPresetsHub: () -> Unit,
 ) {
     Text("Presets & default cap", style = MaterialTheme.typography.headlineSmall)
+
+    Button(
+        onClick = onOpenPresetsHub,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+    ) {
+        Text("Open User & GitHub Presets Hub")
+    }
 
     Text("Starter presets", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     CapPreset.entries.forEach { preset ->

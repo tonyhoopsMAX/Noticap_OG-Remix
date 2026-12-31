@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material3.Button
@@ -44,6 +46,17 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 
+val LATEST_WHATS_NEW_ITEMS = listOf(
+    "6 Design Themes (Tactile Synth default + Frosted, Cozy Pixel, Neo-Editorial, Obsidian Amber & Classic OG) with System/Light/Dark/AMOLED and splash restart",
+    "Matte 3D Tactile Synth ceramic bell launcher icon & theme-native Signal Flow graphs",
+    "Theme Studio now lives cleanly inside Settings → Theme Studio",
+    "Smart Rule Profiles keep music/media playback, maps/timers, ongoing services, calls, alarms & OTPs safe automatically",
+    "Held tab fixed: swipe ← opens in originating app, swipe → removes, hold+↑ opens Custom Rules (hold longer for Presets Hub), hold+↓ removes",
+    "Lag-free Held inbox with windowed loading, single-pass grouping, and battery-friendly batched counter flushes",
+    "User Presets Hub: build custom presets, import/export JSON, and browse creator & community presets on GitHub",
+    "New Attention & Focus games in Calm Arcade: Stroop Focus, Schulte Grid & Signal Echo",
+)
+
 /**
  * Floating summary modal shown once right after completing first-time setup.
  */
@@ -52,15 +65,7 @@ fun PostSetupChangelogWindow(
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
-    val changelog = remember {
-        listOf(
-            "4 Theme modes (System, Light, Dark, AMOLED) & 5 Accent palettes",
-            "8 bundled fonts + 6 languages with full Arabic RTL support",
-            "Smart capping rules, recurring Focus schedules & Focus streaks",
-            "Biometric Held inbox lock, digests & local/cloud JSON backup",
-            "Optional Fun Extras (Calm Arcade, Bell Cosmetics & Leaderboard) in Settings",
-        )
-    }
+    val changelog = remember { LATEST_WHATS_NEW_ITEMS }
 
     AnimatedVisibility(
         visible = visible,
@@ -142,7 +147,7 @@ fun PostSetupChangelogWindow(
                                 }
                             }
                             Text(
-                                text = "Build ${BuildConfig.VERSION_CODE} · Setup complete",
+                                text = "Build ${BuildConfig.VERSION_CODE} · What's new",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -150,7 +155,7 @@ fun PostSetupChangelogWindow(
                     }
 
                     Text(
-                        text = "Put noisy apps on smart notification caps while keeping calls, alarms, VIPs, and OTP codes flowing freely.",
+                        text = "Here is everything new in this release — from themes and smart media-safe rules to 4-way Held gestures and GitHub community presets.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -162,7 +167,10 @@ fun PostSetupChangelogWindow(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(

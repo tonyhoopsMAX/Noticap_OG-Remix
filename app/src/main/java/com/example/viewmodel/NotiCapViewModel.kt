@@ -18,6 +18,7 @@ import com.example.data.BellHat
 import com.example.data.CapPreset
 import com.example.data.CapPreviewSummary
 import com.example.data.ChannelCap
+import com.example.data.CommunityPresetsState
 import com.example.data.ConfidenceLevel
 import com.example.data.DailyStat
 import com.example.data.DemoNotifType
@@ -35,9 +36,12 @@ import com.example.data.NotiCapUiState
 import com.example.data.OverflowAction
 import com.example.data.QuietSchedule
 import com.example.data.RecurringFocusSchedule
+import com.example.data.SmartProtectionProfiles
 import com.example.data.SoundPack
 import com.example.data.SuggestionState
 import com.example.data.ToastMessage
+import com.example.data.UserPreset
+import com.example.util.PresetsManager
 import com.example.data.db.AppRuleEntity
 import com.example.data.db.ChannelCapEntity
 import com.example.data.db.FilterVerdict
@@ -48,7 +52,7 @@ import com.example.data.firebase.CloudBackupHelper
 import com.example.data.firebase.GoogleSignInHelper
 import com.example.data.firebase.LeaderboardRepository
 import com.example.service.NotiCapListenerService
-import com.example.ui.theme.AccentPalette
+import com.example.ui.theme.DesignTheme
 import com.example.ui.theme.AppFontStyle
 import com.example.ui.theme.ThemeMode
 import com.example.util.AppLanguage
@@ -114,6 +118,7 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
     @Volatile private var cachedListenerPerm = false
     @Volatile private var cachedPostNotifPerm = false
     @Volatile private var cachedBatteryOk = false
+    @Volatile private var lastWidgetFingerprint: String = ""
 
     private var firebaseAuth: FirebaseAuth? = null
     private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
@@ -129,8 +134,9 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
             val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24L * 3_600_000L
             runCatching { repository.dao.pruneOldEvents(thirtyDaysAgo) }
             repository.syncInstalledApps()
-            runCatching { NotiCapWorkManager.scheduleAutoPurge(appContext) }
             val prefs = repository.preferences.getOnce()
+            runCatching { repository.applySmartProfilesToInstalledApps(prefs.smartProfiles) }
+            runCatching { NotiCapWorkManager.scheduleAutoPurge(appContext) }
             if (prefs.smartDigestEnabled) {
                 runCatching { NotiCapWorkManager.scheduleNextDigest(appContext, prefs.digestSlots) }
             }
@@ -178,12 +184,25 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
     @OptIn(FlowPreview::class)
     private fun observePersistedState() {
         val sevenDaysAgo = System.currentTimeMillis() - 7L * 24L * 3_600_000L
+        var lastRulesRef: List<AppRuleEntity>? = null
+        var lastHeldRef: List<NotificationEventEntity>? = null
+        var lastEventsRef: List<NotificationEventEntity>? = null
+        var lastTodayStart: Long = -1L
+        var lastMinuteBucket: Long = -1L
+        var cachedApps: List<ManagedApp> = emptyList()
+        var cachedHeld: List<HeldNotification> = emptyList()
+        var cachedDailyStats: List<DailyStat> = emptyList()
+        var cachedAnalytics: AnalyticsSummary = AnalyticsSummary()
+        var cachedExactHeldToday = 0
+        var cachedExactAllowedToday = 0
+        var cachedExactHeldWeek = 0
+
         viewModelScope.launch {
             combine(
                 repository.preferences.prefsFlow,
                 repository.rulesFlow,
-                repository.heldEventsFlow.debounce(80L),
-                repository.dao.observeEventsSince(sevenDaysAgo).debounce(80L),
+                repository.heldEventsFlow.debounce(220L),
+                repository.dao.observeEventsSince(sevenDaysAgo).debounce(250L),
                 NotiCapListenerService.isConnected,
             ) { prefs, rules, heldEvents, recentEvents, listenerConnected ->
                 Quint(prefs, rules, heldEvents, recentEvents, listenerConnected)
@@ -191,52 +210,87 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
                 val now = System.currentTimeMillis()
                 val todayStart = repository.startOfTodayMillis(now)
                 val weekStart = repository.windowStartMillis(LimitWindow.WEEK, now)
-                val eventsByPkg = recentEvents.groupBy { it.packageName }
+                val minuteBucket = now / 60_000L
 
-                val mappedApps = rules.map { entity ->
-                    mapEntityToApp(entity, eventsByPkg[entity.packageName].orEmpty(), todayStart, now)
+                val eventsChanged = recentEvents !== lastEventsRef || todayStart != lastTodayStart
+                val rulesChanged = rules !== lastRulesRef || eventsChanged
+                val heldChanged = heldEvents !== lastHeldRef || minuteBucket != lastMinuteBucket
+
+                if (eventsChanged) {
+                    var hToday = 0
+                    var aToday = 0
+                    var hWeek = 0
+                    recentEvents.forEach { ev ->
+                        val isHeld = ev.status == "HELD" || ev.status == "BUNDLE"
+                        val isAllowed = ev.status == "ALLOWED" || ev.status == "EXCEPTION"
+                        if (ev.timestampMs >= weekStart && isHeld) hWeek++
+                        if (ev.timestampMs >= todayStart) {
+                            if (isHeld) hToday++
+                            else if (isAllowed) aToday++
+                        }
+                    }
+                    cachedExactHeldToday = hToday
+                    cachedExactAllowedToday = aToday
+                    cachedExactHeldWeek = hWeek
+                    cachedDailyStats = computeSevenDayStats(recentEvents, now)
                 }
-                val mappedHeld = heldEvents.map { ev ->
-                    val minsAgo = ((now - ev.timestampMs) / 60_000L).toInt().coerceAtLeast(0)
-                    val dupTimestamps = ev.duplicateTimestampsCsv
-                        .split(',')
-                        .mapNotNull { it.trim().toLongOrNull() }
-                        .ifEmpty { listOf(ev.timestampMs) }
-                    HeldNotification(
-                        id = ev.id.toString(),
-                        appId = ev.packageName,
-                        sender = ev.sender,
-                        preview = ev.preview,
-                        minutesAgo = minsAgo,
-                        bundledCount = ev.bundledCount,
-                        timestampLabel = synchronized(timeFormatter) { timeFormatter.format(Date(ev.timestampMs)) },
-                        timestampMs = ev.timestampMs,
-                        sbnKey = ev.sbnKey,
-                        holdReason = ev.holdReason,
-                        isPinned = ev.isPinned,
-                        isRead = ev.isRead,
-                        snoozedUntilMs = ev.snoozedUntilMs,
-                        duplicateCount = ev.duplicateCount,
-                        duplicateTimestamps = dupTimestamps,
-                        channelTag = ev.channelTag,
-                    )
+
+                if (rulesChanged) {
+                    val eventsByPkg = recentEvents.groupBy { it.packageName }
+                    cachedApps = rules.map { entity ->
+                        mapEntityToApp(entity, eventsByPkg[entity.packageName].orEmpty(), todayStart, now)
+                    }
+                    cachedAnalytics = computeAnalyticsSummary(recentEvents, cachedApps)
                 }
-                val exactHeldToday = repository.dao.getHeldCountSinceOnce(todayStart)
-                val exactAllowedToday = repository.dao.getAllowedCountSinceOnce(todayStart)
-                val exactHeldWeek = repository.dao.getHeldCountSinceOnce(weekStart)
-                val heldInboxCount = repository.dao.getHeldEventsOnce().size
+
+                if (heldChanged) {
+                    cachedHeld = heldEvents.map { ev ->
+                        val minsAgo = ((now - ev.timestampMs) / 60_000L).toInt().coerceAtLeast(0)
+                        val dupTimestamps = if (ev.duplicateCount <= 1 || ev.duplicateTimestampsCsv.isBlank()) {
+                            listOf(ev.timestampMs)
+                        } else {
+                            ev.duplicateTimestampsCsv
+                                .split(',')
+                                .mapNotNull { it.trim().toLongOrNull() }
+                                .ifEmpty { listOf(ev.timestampMs) }
+                        }
+                        HeldNotification(
+                            id = ev.id.toString(),
+                            appId = ev.packageName,
+                            sender = ev.sender,
+                            preview = ev.preview,
+                            minutesAgo = minsAgo,
+                            bundledCount = ev.bundledCount,
+                            timestampLabel = synchronized(timeFormatter) { timeFormatter.format(Date(ev.timestampMs)) },
+                            timestampMs = ev.timestampMs,
+                            sbnKey = ev.sbnKey,
+                            holdReason = ev.holdReason,
+                            isPinned = ev.isPinned,
+                            isRead = ev.isRead,
+                            snoozedUntilMs = ev.snoozedUntilMs,
+                            duplicateCount = ev.duplicateCount,
+                            duplicateTimestamps = dupTimestamps,
+                            channelTag = ev.channelTag,
+                        )
+                    }
+                }
+
+                lastRulesRef = rules
+                lastHeldRef = heldEvents
+                lastEventsRef = recentEvents
+                lastTodayStart = todayStart
+                lastMinuteBucket = minuteBucket
+
+                val heldInboxCount = heldEvents.size
                 val remainingFocus = ((prefs.focusEndTimeMs - now) / 1000L).toInt().coerceAtLeast(0)
-
-                val dailyStats = computeSevenDayStats(recentEvents, now)
-                val analyticsSummary = computeAnalyticsSummary(recentEvents, mappedApps)
-                val wakeupsAvoided = exactHeldToday + prefs.burstsCoalescedToday + prefs.duplicatesSuppressedToday
+                val wakeupsAvoided = cachedExactHeldToday + prefs.burstsCoalescedToday + prefs.duplicatesSuppressedToday
                 val engineStats = EnginePrecisionStats(
                     duplicatesSuppressedToday = prefs.duplicatesSuppressedToday,
                     burstsCoalescedToday = prefs.burstsCoalescedToday,
                     otpFailOpensToday = prefs.otpFailOpensToday,
                     lastProbeLatencyMs = prefs.lastProbeLatencyMs.takeIf { it >= 0L },
                     estimatedWakeupsAvoidedToday = wakeupsAvoided,
-                    estimatedMinutesSavedToday = (exactHeldToday * 1.4f).toInt(),
+                    estimatedMinutesSavedToday = (cachedExactHeldToday * 1.4f).toInt(),
                 )
                 val activeRecurring = FocusAndStreakManager.activeRecurringSchedule(
                     prefs.recurringFocusSchedules,
@@ -246,16 +300,16 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
                 ComputedSnapshot(
                     prefs = prefs,
                     listenerConnected = listenerConnected,
-                    apps = mappedApps,
-                    held = mappedHeld,
-                    exactHeldToday = exactHeldToday,
-                    exactAllowedToday = exactAllowedToday,
-                    exactHeldWeek = exactHeldWeek,
+                    apps = cachedApps,
+                    held = cachedHeld,
+                    exactHeldToday = cachedExactHeldToday,
+                    exactAllowedToday = cachedExactAllowedToday,
+                    exactHeldWeek = cachedExactHeldWeek,
                     heldInboxCount = heldInboxCount,
                     remainingFocus = remainingFocus,
                     activeRecurringLabel = activeRecurring?.label,
-                    dailyStats = dailyStats,
-                    analyticsSummary = analyticsSummary,
+                    dailyStats = cachedDailyStats,
+                    analyticsSummary = cachedAnalytics,
                     engineStats = engineStats,
                 )
             }.flowOn(Dispatchers.Default)
@@ -317,6 +371,9 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
                             repeatBreakthroughEnabled = prefs.repeatBreakthroughEnabled,
                             autoPurgeDays = prefs.autoPurgeDays,
                             smartDigestEnabled = prefs.smartDigestEnabled,
+                            smartProfiles = prefs.smartProfiles,
+                            userPresets = prefs.userPresets,
+                            activeUserPresetId = prefs.activeUserPresetId,
                             digestSlots = prefs.digestSlots,
                             biometricLockEnabled = prefs.biometricLockEnabled,
                             isHeldUnlocked = nextUnlockedHeld,
@@ -324,7 +381,7 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
                             analyticsSummary = snap.analyticsSummary,
                             engineStats = snap.engineStats,
                             themeMode = prefs.themeMode,
-                            accentPalette = prefs.accentPalette,
+                            designTheme = prefs.designTheme,
                             appLanguage = prefs.appLanguage,
                             countryCode = prefs.countryCode,
                             appFontStyle = prefs.appFontStyle,
@@ -347,12 +404,17 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
                             leaderboardPublic = prefs.leaderboardPublic,
                             autoUpdateEnabled = prefs.autoUpdateEnabled,
                             lastSeenChangelogVersion = prefs.lastSeenChangelogVersion,
+                            dismissedHomeWhatsNewVersion = prefs.dismissedHomeWhatsNewVersion,
                             isReady = true,
                         )
                     }
                     NotiCapSoundPlayer.enabled = prefs.inAppSoundsEnabled
                     NotiCapSoundPlayer.soundPack = prefs.soundPack
-                    NotiCapWidgetUpdater.refreshAll(appContext)
+                    val widgetFingerprint = "${prefs.masterEnabled}|${snap.exactHeldToday}|${snap.exactAllowedToday}|${snap.remainingFocus > 0}"
+                    if (widgetFingerprint != lastWidgetFingerprint) {
+                        lastWidgetFingerprint = widgetFingerprint
+                        NotiCapWidgetUpdater.refreshAll(appContext)
+                    }
                     if (!hasLoadedInitialQuote) {
                         hasLoadedInitialQuote = true
                         refreshDailyQuoteAndHoliday(
@@ -516,12 +578,12 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repository.preferences.update { it.setThemeMode(mode) } }
     }
 
-    fun setAccentPalette(palette: AccentPalette) {
+    fun setDesignTheme(theme: DesignTheme) {
         NotiCapSoundPlayer.play(UiSound.TAP)
-        _uiState.update { it.copy(accentPalette = palette) }
+        _uiState.update { it.copy(designTheme = theme) }
         viewModelScope.launch {
-            repository.preferences.update { it.setAccentPalette(palette) }
-            showToast("Palette: ${palette.label}")
+            repository.preferences.update { it.setDesignTheme(theme) }
+            showToast("Theme: ${theme.label}")
         }
     }
 
@@ -1415,23 +1477,28 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 null
             }
-            var opened = false
-            if (cachedPi != null) {
-                opened = runCatching {
-                    cachedPi.send()
-                    true
-                }.getOrDefault(false)
+            var openedAppOrIntent = false
+            var openedSettingsFallback = false
+            withContext(Dispatchers.Main) {
+                if (cachedPi != null) {
+                    openedAppOrIntent = DeviceIntegration.launchPendingIntent(ctx, cachedPi)
+                }
+                if (!openedAppOrIntent) {
+                    openedAppOrIntent = DeviceIntegration.launchApp(ctx, ev.packageName)
+                }
+                if (!openedAppOrIntent) {
+                    openedSettingsFallback = DeviceIntegration.openAppDetailsSettings(ctx, ev.packageName)
+                }
             }
-            if (!opened) {
-                opened = DeviceIntegration.launchApp(ctx, ev.packageName)
-            }
-            if (removeFromHeld && opened) {
+            if (removeFromHeld && openedAppOrIntent) {
                 repository.dao.removeFromHeldInbox(ev.id)
                 NotiCapListenerService.removeCachedIntent(ev.id, ev.sbnKey, ev.packageName, ev.sender)
             }
-            if (!opened) {
-                withContext(Dispatchers.Main) {
-                    showToast("Couldn't open app directly")
+            withContext(Dispatchers.Main) {
+                when {
+                    openedAppOrIntent && cachedPi == null -> showToast("Opened ${ev.appName}")
+                    openedSettingsFallback -> showToast("Opened ${ev.appName} info (no direct launch)")
+                    !openedAppOrIntent -> showToast("Couldn't open ${ev.appName} — app may be uninstalled")
                 }
             }
         }
@@ -1628,6 +1695,108 @@ class NotiCapViewModel(application: Application) : AndroidViewModel(application)
                 runCatching { NotiCapWorkManager.scheduleNextDigest(appContext, slots) }
             } else {
                 runCatching { NotiCapWorkManager.cancelDigest(appContext) }
+            }
+        }
+    }
+
+    fun updateSmartProfiles(transform: (SmartProtectionProfiles) -> SmartProtectionProfiles) {
+        viewModelScope.launch {
+            val current = repository.preferences.getOnce().smartProfiles
+            val next = transform(current)
+            repository.preferences.update { it.setSmartProfiles(next) }
+            val updatedCount = runCatching {
+                repository.applySmartProfilesToInstalledApps(next)
+            }.getOrDefault(0)
+            NotiCapSoundPlayer.play(UiSound.TAP)
+            if (updatedCount > 0) {
+                showToast("Updated $updatedCount protected app rules")
+            }
+        }
+    }
+
+    fun applySmartProfilesNow() {
+        viewModelScope.launch {
+            val profiles = repository.preferences.getOnce().smartProfiles
+            val updatedCount = repository.applySmartProfilesToInstalledApps(profiles)
+            NotiCapSoundPlayer.play(UiSound.SUCCESS)
+            showToast(
+                if (updatedCount > 0) {
+                    "Protected $updatedCount media, live & security apps"
+                } else {
+                    "All media, live & security apps are already shielded"
+                },
+            )
+        }
+    }
+
+    // --- User Presets, JSON Import/Export & GitHub Community Hub ---
+
+    fun setPresetsSheetOpen(open: Boolean) {
+        _uiState.update { it.copy(showPresetsSheet = open) }
+    }
+
+    fun saveUserPreset(preset: UserPreset) {
+        viewModelScope.launch {
+            val current = repository.preferences.getOnce().userPresets
+            val filtered = current.filterNot { it.id == preset.id }
+            val next = (listOf(preset) + filtered).take(40)
+            repository.preferences.update { it.setUserPresets(next) }
+            NotiCapSoundPlayer.play(UiSound.SUCCESS)
+            showToast("Saved preset \"${preset.name}\"")
+        }
+    }
+
+    fun deleteUserPreset(presetId: String) {
+        viewModelScope.launch {
+            val prefs = repository.preferences.getOnce()
+            val next = prefs.userPresets.filterNot { it.id == presetId }
+            repository.preferences.update {
+                it.setUserPresets(next)
+                if (prefs.activeUserPresetId == presetId) it.setActiveUserPresetId(null)
+            }
+            showToast("Preset removed")
+        }
+    }
+
+    fun applyUserPreset(preset: UserPreset) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = repository.applyUserPreset(preset)
+            withContext(Dispatchers.Main) {
+                NotiCapSoundPlayer.play(UiSound.SUCCESS)
+                showToast("\"${preset.name}\" applied to $count apps")
+            }
+        }
+    }
+
+    fun importPresetsFromJson(rawJson: String): Int {
+        val parsed = PresetsManager.parseImportedPresets(rawJson)
+        if (parsed.isEmpty()) {
+            showToast("No valid preset found in JSON")
+            return 0
+        }
+        viewModelScope.launch {
+            val current = repository.preferences.getOnce().userPresets
+            val next = (parsed + current).take(40)
+            repository.preferences.update { it.setUserPresets(next) }
+            NotiCapSoundPlayer.play(UiSound.SUCCESS)
+            showToast("Imported ${parsed.size} preset${if (parsed.size == 1) "" else "s"}")
+        }
+        return parsed.size
+    }
+
+    fun fetchCommunityPresets() {
+        _uiState.update { it.copy(communityPresetsState = CommunityPresetsState.Loading) }
+        viewModelScope.launch {
+            val result = PresetsManager.fetchCommunityPresetsFromGitHub()
+            _uiState.update { it.copy(communityPresetsState = result) }
+        }
+    }
+
+    fun dismissHomeWhatsNewCard() {
+        _uiState.update { it.copy(dismissedHomeWhatsNewVersion = BuildConfig.VERSION_NAME) }
+        viewModelScope.launch {
+            repository.preferences.update {
+                it.setDismissedHomeWhatsNewVersion(BuildConfig.VERSION_NAME)
             }
         }
     }

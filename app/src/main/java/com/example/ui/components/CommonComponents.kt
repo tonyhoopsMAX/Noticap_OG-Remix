@@ -77,6 +77,9 @@ import com.example.data.AppMode
 import com.example.data.MainTab
 import com.example.data.ToastMessage
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.LocalThemeVisualSpec
+import com.example.ui.theme.ThemeBackdropStyle
+import com.example.ui.theme.TelemetryMonoFamily
 
 fun iconForKey(key: String): ImageVector = when (key) {
     "chat" -> Icons.Outlined.ChatBubbleOutline
@@ -259,18 +262,25 @@ fun NotiCapBottomBar(
 ) {
     val strings = com.example.util.LocalAppStrings.current
     val isDark = com.example.ui.theme.LocalIsDarkTheme.current
+    val spec = LocalThemeVisualSpec.current
     val baseSurface = MaterialTheme.colorScheme.surfaceContainerLow
+    val useGlass = spec.usesTranslucentCards || blurEnabled
     val barBg = when {
-        blurEnabled && isDark -> baseSurface.copy(alpha = 0.78f)
-        blurEnabled && !isDark -> androidx.compose.ui.graphics.Color.White.copy(alpha = 0.80f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+        spec.usesTranslucentCards && isDark -> baseSurface.copy(alpha = 0.80f)
+        spec.usesTranslucentCards && !isDark -> Color.White.copy(alpha = 0.84f)
+        blurEnabled && isDark -> baseSurface.copy(alpha = 0.90f)
+        blurEnabled && !isDark -> baseSurface.copy(alpha = 0.92f)
+        else -> baseSurface
     }
-    val borderColor = if (blurEnabled) {
-        if (isDark) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f)
-        else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
+    val borderColor = when {
+        spec.usesTranslucentCards && isDark -> Color.White.copy(alpha = 0.14f)
+        spec.usesTranslucentCards -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
+    val dockShape = RoundedCornerShape(spec.navCornerRadius)
+    val itemShape = RoundedCornerShape((spec.navCornerRadius - 8.dp).coerceAtLeast(6.dp))
+    val isHardwareStyle = spec.backdropStyle == ThemeBackdropStyle.DOT_GRID ||
+        spec.backdropStyle == ThemeBackdropStyle.EDITORIAL_FLAT
 
     if (floating) {
         Box(
@@ -280,114 +290,120 @@ fun NotiCapBottomBar(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
+            Surface(
+                shape = dockShape,
+                color = barBg,
+                tonalElevation = if (useGlass && !isHardwareStyle) 2.dp else 0.dp,
+                shadowElevation = if (isHardwareStyle) 2.dp else 10.dp,
+                border = BorderStroke(spec.borderWidth, borderColor),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(32.dp))
-                    .background(
-                        brush = if (blurEnabled) {
-                            androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.10f),
-                                    MaterialTheme.colorScheme.tertiary.copy(alpha = if (isDark) 0.12f else 0.08f),
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = if (isDark) 0.16f else 0.10f),
-                                ),
-                            )
-                        } else {
-                            androidx.compose.ui.graphics.SolidColor(barBg)
-                        },
-                    ),
+                    .testTag("floating_nav_bar"),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(32.dp),
-                    color = barBg,
-                    tonalElevation = if (blurEnabled) 2.dp else 4.dp,
-                    shadowElevation = if (blurEnabled) 10.dp else 6.dp,
-                    border = BorderStroke(1.dp, borderColor),
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("floating_nav_bar"),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MainTab.entries.forEach { tab ->
-                            val selected = tab == currentTab
-                            val icon = when (tab) {
-                                MainTab.HOME -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
-                                MainTab.APPS -> if (selected) Icons.Rounded.Apps else Icons.Outlined.Apps
-                                MainTab.HELD -> if (selected) Icons.Rounded.Inbox else Icons.Outlined.Inbox
-                                MainTab.INSIGHTS -> if (selected) Icons.Rounded.Insights else Icons.Outlined.Insights
-                                MainTab.SETTINGS -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
-                            }
-                            val localizedLabel = when (tab) {
-                                MainTab.HOME -> strings.tabHome
-                                MainTab.APPS -> strings.tabApps
-                                MainTab.HELD -> strings.tabHeld
-                                MainTab.INSIGHTS -> strings.tabInsights
-                                MainTab.SETTINGS -> strings.tabSettings
-                            }
-                            val badgeCount = if (tab == MainTab.HELD) heldCount else 0
-                            val showErrorDot = hasMissingPermission && tab == MainTab.SETTINGS
+                    MainTab.entries.forEach { tab ->
+                        val selected = tab == currentTab
+                        val icon = when (tab) {
+                            MainTab.HOME -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
+                            MainTab.APPS -> if (selected) Icons.Rounded.Apps else Icons.Outlined.Apps
+                            MainTab.HELD -> if (selected) Icons.Rounded.Inbox else Icons.Outlined.Inbox
+                            MainTab.INSIGHTS -> if (selected) Icons.Rounded.Insights else Icons.Outlined.Insights
+                            MainTab.SETTINGS -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
+                        }
+                        val localizedLabel = when (tab) {
+                            MainTab.HOME -> strings.tabHome
+                            MainTab.APPS -> strings.tabApps
+                            MainTab.HELD -> strings.tabHeld
+                            MainTab.INSIGHTS -> strings.tabInsights
+                            MainTab.SETTINGS -> strings.tabSettings
+                        }
+                        val badgeCount = if (tab == MainTab.HELD) heldCount else 0
+                        val showErrorDot = hasMissingPermission && tab == MainTab.SETTINGS
 
-                            Surface(
-                                onClick = { onSelectTab(tab) },
-                                shape = RoundedCornerShape(24.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 52.dp)
-                                    .testTag("nav_${tab.name.lowercase()}"),
+                        Surface(
+                            onClick = { onSelectTab(tab) },
+                            shape = itemShape,
+                            color = when {
+                                selected && isHardwareStyle -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                selected -> MaterialTheme.colorScheme.primaryContainer
+                                else -> Color.Transparent
+                            },
+                            border = if (selected && isHardwareStyle) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                                .testTag("nav_${tab.name.lowercase()}"),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp),
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
-                                ) {
-                                    BadgedBox(
-                                        badge = {
-                                            if (showErrorDot) {
-                                                Badge(containerColor = MaterialTheme.colorScheme.error)
-                                            } else if (badgeCount > 0) {
-                                                Badge(
-                                                    containerColor = MaterialTheme.colorScheme.primary,
-                                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                                ) {
-                                                    Text(
-                                                        text = if (badgeCount > 99) "99+" else "$badgeCount",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                    )
-                                                }
+                                BadgedBox(
+                                    badge = {
+                                        if (showErrorDot) {
+                                            Badge(containerColor = MaterialTheme.colorScheme.error)
+                                        } else if (badgeCount > 0) {
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            ) {
+                                                Text(
+                                                    text = if (badgeCount > 99) "99+" else "$badgeCount",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
                                             }
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = tab.label,
+                                        tint = when {
+                                            selected && isHardwareStyle -> MaterialTheme.colorScheme.primary
+                                            selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                                         },
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = tab.label,
-                                            tint = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(22.dp),
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (spec.uppercaseEyebrows) localizedLabel.uppercase() else localizedLabel,
+                                    style = if (spec.uppercaseEyebrows) {
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = TelemetryMonoFamily,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         )
-                                    }
+                                    } else {
+                                        MaterialTheme.typography.labelSmall
+                                    },
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (selected && isHardwareStyle) {
                                     Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = localizedLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 12.dp, height = 2.5.dp)
+                                            .clip(CircleShape)
+                                            .background(spec.ledAccent),
                                     )
                                 }
                             }
@@ -399,24 +415,24 @@ fun NotiCapBottomBar(
     } else {
         Column(
             modifier = Modifier.background(
-                brush = if (blurEnabled) {
+                brush = if (useGlass) {
                     androidx.compose.ui.graphics.Brush.verticalGradient(
-                        colors = listOf(barBg.copy(alpha = 0.65f), barBg),
+                        colors = listOf(barBg.copy(alpha = 0.72f), barBg),
                     )
                 } else {
-                    androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.surface)
+                    androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.surfaceContainerLow)
                 },
             ),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
+                    .height(spec.borderWidth)
                     .background(borderColor),
             )
             NavigationBar(
-                containerColor = if (blurEnabled) barBg else MaterialTheme.colorScheme.surface,
-                tonalElevation = if (blurEnabled) 1.dp else 0.dp,
+                containerColor = if (useGlass) barBg else MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 0.dp,
             ) {
                 MainTab.entries.forEach { tab ->
                     val selected = tab == currentTab
@@ -644,21 +660,18 @@ fun EmptyStateCard(
     useMascotArt: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 0.dp,
-        modifier = modifier.fillMaxWidth(),
-    ) {
+    val spec = LocalThemeVisualSpec.current
+    ThemeCard(modifier = modifier) {
         Column(
-            modifier = Modifier.padding(28.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 modifier = Modifier
                     .size(64.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(spec.cardRadius))
                     .background(
                         if (useMascotArt) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceContainerHigh,

@@ -38,6 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.LocalThemeVisualSpec
+import com.example.ui.theme.TelemetryMonoFamily
 
 /**
  * Android 16 / Material 3 Expressive segmented container positioning.
@@ -86,6 +90,7 @@ fun ExpressiveSectionLabel(
     trailing: String? = null,
     showWavyAccent: Boolean = false,
 ) {
+    val spec = LocalThemeVisualSpec.current
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -95,8 +100,16 @@ fun ExpressiveSectionLabel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
+                text = if (spec.uppercaseEyebrows) title.uppercase() else title,
+                style = if (spec.uppercaseEyebrows) {
+                    MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = TelemetryMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp,
+                    )
+                } else {
+                    MaterialTheme.typography.titleLarge
+                },
                 color = MaterialTheme.colorScheme.onSurface,
             )
             if (!trailing.isNullOrBlank()) {
@@ -139,14 +152,17 @@ fun ExpressiveSettingRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val spec = LocalThemeVisualSpec.current
+    val shape = segmentedShape(position, outer = spec.cardRadius)
     Surface(
-        shape = segmentedShape(position),
+        shape = shape,
         color = containerColor,
+        border = BorderStroke(spec.borderWidth, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.6f)
-            .clip(segmentedShape(position))
+            .clip(shape)
             .clickable(enabled = enabled, onClick = onClick),
     ) {
         Row(
@@ -232,14 +248,17 @@ fun ExpressiveSettingSwitchRow(
     switchModifier: Modifier = Modifier,
     onRowClick: (() -> Unit)? = null,
 ) {
+    val spec = LocalThemeVisualSpec.current
+    val shape = segmentedShape(position, outer = spec.cardRadius)
     Surface(
-        shape = segmentedShape(position),
+        shape = shape,
         color = containerColor,
+        border = BorderStroke(spec.borderWidth, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.6f)
-            .clip(segmentedShape(position))
+            .clip(shape)
             .clickable(enabled = enabled) {
                 if (onRowClick != null) {
                     onRowClick()
@@ -328,10 +347,11 @@ fun ExpressiveSearchPill(
     placeholder: String,
     modifier: Modifier = Modifier,
 ) {
+    val spec = LocalThemeVisualSpec.current
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(spec.compactRadius),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(spec.borderWidth, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp),

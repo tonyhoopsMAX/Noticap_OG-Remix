@@ -1,7 +1,7 @@
 package com.example.data
 
 import androidx.compose.ui.graphics.Color
-import com.example.ui.theme.AccentPalette
+import com.example.ui.theme.DesignTheme
 import com.example.ui.theme.AppFontStyle
 import com.example.ui.theme.ThemeMode
 import com.example.util.AppLanguage
@@ -61,10 +61,31 @@ enum class AppCategory(val label: String) {
     MESSAGING("Messaging"),
     SOCIAL("Social"),
     VIDEO("Video"),
+    MEDIA("Media & Music"),
+    NAVIGATION("Maps & Live"),
     EMAIL("Email"),
     SHOPPING("Shopping"),
     GAME("Game"),
     BANKING("Banking"),
+}
+
+data class SmartProtectionProfiles(
+    val protectMediaPlayback: Boolean = true,
+    val protectLiveActivities: Boolean = true,
+    val protectOngoingServices: Boolean = true,
+    val protectCallsAlarms: Boolean = true,
+    val protectOtpBanking: Boolean = true,
+    val autoCapNoisyCategories: Boolean = true,
+) {
+    val activeShieldCount: Int
+        get() = listOf(
+            protectMediaPlayback,
+            protectLiveActivities,
+            protectOngoingServices,
+            protectCallsAlarms,
+            protectOtpBanking,
+            autoCapNoisyCategories,
+        ).count { it }
 }
 
 enum class DemoNotifType(val label: String) {
@@ -93,6 +114,34 @@ enum class CapPreset(
         tagline = "Ultra-calm · 1/day for noisy apps",
         summary = "Messaging & Email 3/day · Social, Video & Shopping 1/day · Games 1/wk · Banking Unlimited",
     ),
+}
+
+data class UserPreset(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val author: String = "You",
+    val isCommunity: Boolean = false,
+    val messagingLimit: Int = 6,
+    val emailLimit: Int = 6,
+    val socialLimit: Int = 2,
+    val videoLimit: Int = 2,
+    val shoppingLimit: Int = 1,
+    val gameLimitPerWeek: Int = 1,
+    val globalDefaultLimit: Int = 3,
+    val globalDefaultWindow: LimitWindow = LimitWindow.DAY,
+    val smartProfiles: SmartProtectionProfiles = SmartProtectionProfiles(),
+) {
+    val summary: String
+        get() = "Chat $messagingLimit/d · Mail $emailLimit/d · Social $socialLimit/d · Video $videoLimit/d · Shop $shoppingLimit/d · Games $gameLimitPerWeek/wk"
+}
+
+sealed interface CommunityPresetsState {
+    data object Idle : CommunityPresetsState
+    data object Loading : CommunityPresetsState
+    data class Loaded(val presets: List<UserPreset>) : CommunityPresetsState
+    data class Empty(val message: String) : CommunityPresetsState
+    data class Error(val message: String) : CommunityPresetsState
 }
 
 enum class SoundPack(val label: String, val subtitle: String) {
@@ -530,6 +579,11 @@ data class NotiCapUiState(
     val repeatBreakthroughEnabled: Boolean = true,
     val autoPurgeDays: Int = 30,
     val smartDigestEnabled: Boolean = true,
+    val smartProfiles: SmartProtectionProfiles = SmartProtectionProfiles(),
+    val userPresets: List<UserPreset> = emptyList(),
+    val activeUserPresetId: String? = null,
+    val showPresetsSheet: Boolean = false,
+    val communityPresetsState: CommunityPresetsState = CommunityPresetsState.Idle,
     val digestSlots: Set<DigestSlot> = setOf(DigestSlot.MORNING, DigestSlot.EVENING),
     val biometricLockEnabled: Boolean = false,
     val isHeldUnlocked: Boolean = true,
@@ -538,7 +592,7 @@ data class NotiCapUiState(
     val engineStats: EnginePrecisionStats = EnginePrecisionStats(),
     // Themes, Palettes, Languages, Fonts, Sounds
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val accentPalette: AccentPalette = AccentPalette.OCEAN,
+    val designTheme: DesignTheme = DesignTheme.TACTILE_SYNTH,
     val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val countryCode: String = "GLOBAL",
     val appFontStyle: AppFontStyle = AppFontStyle.DEFAULT,
@@ -592,6 +646,7 @@ data class NotiCapUiState(
     val showAppVersionScreen: Boolean = false,
     val showPostSetupChangelog: Boolean = false,
     val lastSeenChangelogVersion: String = "",
+    val dismissedHomeWhatsNewVersion: String = "",
     val isReady: Boolean = false,
 ) {
     val totalAllowedToday: Int get() = maxOf(exactAllowedToday, apps.sumOf { it.allowedToday })

@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.AppMode
 import com.example.data.BellHat
 import com.example.data.ManagedApp
@@ -70,13 +71,30 @@ import com.example.data.NotiCapUiState
 import com.example.ui.components.AllowanceDots
 import com.example.ui.components.AppIconBadge
 import com.example.ui.components.ExpressiveWavyProgress
+import com.example.ui.components.LATEST_WHATS_NEW_ITEMS
 import com.example.ui.components.PermissionAlertBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SegmentedPosition
 import com.example.ui.components.segmentedPositionFor
 import com.example.ui.components.segmentedShape
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Color
+import com.example.ui.components.ThemeAdaptiveMeter
+import com.example.ui.components.ThemeCanvasBackdrop
+import com.example.ui.components.ThemeCard
+import com.example.ui.components.ThemeEyebrowLabel
+import com.example.ui.components.ThemeLedDot
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.LocalThemeVisualSpec
 import com.example.ui.theme.TelemetryMonoFamily
+import com.example.ui.theme.ThemeMeterStyle
 import com.example.util.DeviceIntegration
 import com.example.util.LocalAppStrings
 
@@ -102,6 +120,9 @@ fun HomeScreen(
     onPinClassicWidget: () -> Unit = {},
     onOpenArcade: () -> Unit = {},
     onOpenLeaderboard: () -> Unit = {},
+    onOpenPresets: () -> Unit = {},
+    onOpenThemeStudio: () -> Unit = {},
+    onDismissWhatsNew: () -> Unit = {},
 ) {
     val semantic = LocalSemanticColors.current
     val strings = LocalAppStrings.current
@@ -135,10 +156,12 @@ fun HomeScreen(
         else -> MaterialTheme.colorScheme.primary
     }
 
+    val visualSpec = LocalThemeVisualSpec.current
+    ThemeCanvasBackdrop {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         // Header: NotiCap OG + Active Festival Pill + Filtering status + Pause/Resume button
         item(key = "home_header") {
@@ -213,11 +236,10 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(statusColor),
+                        ThemeLedDot(
+                            color = statusColor,
+                            size = 8.dp,
+                            glow = !isStopped && state.masterEnabled,
                         )
                         Text(
                             text = statusText,
@@ -280,70 +302,146 @@ fun HomeScreen(
             }
         }
 
-        // Hero Card: held today + held this week + wavy bar + View Held inbox CTA
+        // Hero Instrument Card: radial segmented Quiet Dial + held today + mono telemetry pills + CTA
         item(key = "home_hero") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth(),
+            val dialColor = if (isStopped) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+            val animatedShare by animateFloatAsState(
+                targetValue = heldShare,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessLow,
+                ),
+                label = "home_hero_dial",
+            )
+            ThemeCard(
+                accentBorder = dialColor.copy(alpha = 0.30f),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "${state.totalHeldRecordedToday}",
-                            style = MaterialTheme.typography.displayLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "held today",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${state.exactHeldWeek} held this week · ${state.cappedAppsCount} apps capped",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ExpressiveWavyProgress(
-                            progress = heldShare,
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            strokeWidth = 3.2.dp,
-                            amplitude = 2.dp,
-                            wavelength = 20.dp,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        // Tactile Radial Quiet Meter Dial
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(132.dp),
                         ) {
-                            Text(
-                                text = "${(heldShare * 100).toInt()}% held quietly today",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val strokeW = 9.dp.toPx()
+                                val inset = strokeW
+                                val d = size.minDimension - inset * 2
+                                val tl = Offset((size.width - d) / 2f, (size.height - d) / 2f)
+                                val sz = Size(d, d)
+                                if (visualSpec.meterStyle == ThemeMeterStyle.LED_SEGMENTS ||
+                                    visualSpec.meterStyle == ThemeMeterStyle.PIXEL_BLOCKS
+                                ) {
+                                    val ticks = 24
+                                    val litCount = (animatedShare * ticks).toInt()
+                                    val gap = 3.2f
+                                    val sweep = (270f - gap * (ticks - 1)) / ticks
+                                    for (i in 0 until ticks) {
+                                        drawArc(
+                                            color = if (i < litCount) dialColor else trackColor,
+                                            startAngle = 135f + i * (sweep + gap),
+                                            sweepAngle = sweep,
+                                            useCenter = false,
+                                            topLeft = tl,
+                                            size = sz,
+                                            style = Stroke(width = strokeW, cap = StrokeCap.Butt),
+                                        )
+                                    }
+                                } else {
+                                    drawArc(
+                                        color = trackColor,
+                                        startAngle = 135f,
+                                        sweepAngle = 270f,
+                                        useCenter = false,
+                                        topLeft = tl,
+                                        size = sz,
+                                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                                    )
+                                    if (animatedShare > 0.01f) {
+                                        drawArc(
+                                            color = dialColor,
+                                            startAngle = 135f,
+                                            sweepAngle = 270f * animatedShare,
+                                            useCenter = false,
+                                            topLeft = tl,
+                                            size = sz,
+                                            style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                                        )
+                                    }
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "${state.totalHeldRecordedToday}",
+                                    style = MaterialTheme.typography.displayMedium.copy(
+                                        fontFamily = TelemetryMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                ThemeEyebrowLabel(text = "held")
+                            }
+                        }
+
+                        // Right Stats Readout Stack
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ThemeEyebrowLabel(
+                                text = "QUIET METER",
+                                color = dialColor,
                             )
                             Text(
-                                text = "${state.totalHeldToday} in inbox",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "${(heldShare * 100).toInt()}% held quietly",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                HomeTelemetryChip(
+                                    label = "WK",
+                                    value = "${state.exactHeldWeek}",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HomeTelemetryChip(
+                                    label = "CAP",
+                                    value = "${state.cappedAppsCount}",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HomeTelemetryChip(
+                                    label = "INBOX",
+                                    value = "${state.totalHeldToday}",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
 
+                    ThemeAdaptiveMeter(
+                        progress = heldShare,
+                        color = dialColor,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        height = 10.dp,
+                    )
+
                     Button(
                         onClick = onViewHeld,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(visualSpec.buttonRadius),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -354,8 +452,11 @@ fun HomeScreen(
                             .testTag("view_held_inbox_button"),
                     ) {
                         Text(
-                            text = "View Held inbox",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = if (visualSpec.uppercaseEyebrows) "VIEW HELD INBOX" else "View Held inbox",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = if (visualSpec.uppercaseEyebrows) TelemetryMonoFamily else MaterialTheme.typography.titleSmall.fontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
                         )
                     }
                 }
@@ -364,18 +465,9 @@ fun HomeScreen(
 
         // Focus Section + Streak + Recurring Focus Schedules shortcut
         item(key = "home_focus") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(
-                    1.dp,
-                    if (state.isFocusActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                    else MaterialTheme.colorScheme.outlineVariant,
-                ),
-                tonalElevation = 0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(),
+            ThemeCard(
+                accentBorder = if (state.isFocusActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else null,
+                modifier = Modifier.animateContentSize(),
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -462,13 +554,11 @@ fun HomeScreen(
                     }
 
                     if (state.focusSecondsRemaining > 0) {
-                        ExpressiveWavyProgress(
+                        ThemeAdaptiveMeter(
                             progress = focusProgress,
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            strokeWidth = 3.2.dp,
-                            amplitude = 2.2.dp,
-                            wavelength = 18.dp,
+                            height = 10.dp,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -531,6 +621,81 @@ fun HomeScreen(
                                     .testTag("focus_now_button"),
                             ) {
                                 Text("Start", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dismissible What's New Release Card on Home
+        if (state.dismissedHomeWhatsNewVersion != BuildConfig.VERSION_NAME) {
+            item(key = "home_whats_new") {
+                ThemeCard(
+                    accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    modifier = Modifier.testTag("home_whats_new_card"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                                ThemeEyebrowLabel(
+                                    text = "WHAT'S NEW · v${BuildConfig.VERSION_NAME}",
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "Themes, Smart Rules, 4-Way Held & Presets",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            TextButton(
+                                onClick = onDismissWhatsNew,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_whats_new_dismiss"),
+                            ) {
+                                Text("Dismiss")
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            LATEST_WHATS_NEW_ITEMS.take(4).forEach { highlight ->
+                                Text(
+                                    text = "• $highlight",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onOpenPresets,
+                                shape = RoundedCornerShape(visualSpec.buttonRadius),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_whats_new_presets"),
+                            ) {
+                                Text("Presets Hub")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenThemeStudio,
+                                shape = RoundedCornerShape(visualSpec.buttonRadius),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_whats_new_themes"),
+                            ) {
+                                Text("Theme Studio")
                             }
                         }
                     }
@@ -847,6 +1012,45 @@ fun HomeScreen(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun HomeTelemetryChip(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val spec = LocalThemeVisualSpec.current
+    Surface(
+        shape = RoundedCornerShape(spec.compactRadius),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(spec.borderWidth, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = TelemetryMonoFamily,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = TelemetryMonoFamily,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @Composable
@@ -918,13 +1122,11 @@ private fun NoisyAppRow(
                 }
                 else -> {
                     Box(modifier = Modifier.width(64.dp)) {
-                        ExpressiveWavyProgress(
+                        ThemeAdaptiveMeter(
                             progress = app.usageProgress,
                             color = if (atCap) semantic.warning else MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            strokeWidth = 3.dp,
-                            amplitude = 1.6.dp,
-                            wavelength = 16.dp,
+                            height = 8.dp,
                         )
                     }
                 }

@@ -58,7 +58,15 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CapPreset
 import com.example.data.HyperOsProfile
 import com.example.data.KeepAliveChecklist
+import com.example.data.SmartProtectionProfiles
+import com.example.ui.components.SmartRuleProfilesCard
+import com.example.ui.components.ThemeCanvasBackdrop
+import com.example.ui.components.ThemeEyebrowLabel
+import com.example.ui.components.ThemeLedDot
+import com.example.ui.theme.DesignTheme
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.theme.LocalThemeVisualSpec
+import com.example.ui.theme.TelemetryMonoFamily
 import com.example.util.AppLanguage
 import com.example.util.LocalAppLanguage
 import com.example.util.LocalAppStrings
@@ -70,12 +78,16 @@ fun OnboardingScreen(
     step: Int,
     selectedLanguage: AppLanguage,
     selectedCountryCode: String,
+    selectedTheme: DesignTheme = DesignTheme.TACTILE_SYNTH,
     checklist: KeepAliveChecklist,
     hyperOsProfile: HyperOsProfile,
     activePreset: CapPreset?,
+    smartProfiles: SmartProtectionProfiles = SmartProtectionProfiles(),
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectCountry: (String) -> Unit,
+    onSelectDesignTheme: (DesignTheme) -> Unit = {},
     onApplyPreset: (CapPreset) -> Unit,
+    onUpdateSmartProfiles: ((SmartProtectionProfiles) -> SmartProtectionProfiles) -> Unit = {},
     onOpenGuide: () -> Unit,
     onOpenTerms: () -> Unit,
     onSetStep: (Int) -> Unit,
@@ -90,10 +102,8 @@ fun OnboardingScreen(
     val g = guideStringsFor(LocalAppLanguage.current)
     var termsAccepted by remember { mutableStateOf(false) }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
+    val visualSpec = LocalThemeVisualSpec.current
+    ThemeCanvasBackdrop {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -154,16 +164,17 @@ fun OnboardingScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 repeat(totalSteps) { idx ->
+                    val active = idx <= clampedStep
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(999.dp))
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(if (visualSpec.uppercaseEyebrows) 2.dp else 999.dp))
                             .background(
-                                if (idx <= clampedStep) {
+                                if (active) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
-                                    MaterialTheme.colorScheme.outlineVariant
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
                                 },
                             ),
                     )
@@ -187,12 +198,61 @@ fun OnboardingScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     when (activeStep) {
-                        0 -> LanguageAndCountryStep(
-                            selectedLanguage = selectedLanguage,
-                            selectedCountryCode = selectedCountryCode,
-                            onSelectLanguage = onSelectLanguage,
-                            onSelectCountry = onSelectCountry,
-                        )
+                        0 -> {
+                            LanguageAndCountryStep(
+                                selectedLanguage = selectedLanguage,
+                                selectedCountryCode = selectedCountryCode,
+                                onSelectLanguage = onSelectLanguage,
+                                onSelectCountry = onSelectCountry,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(visualSpec.cardRadius),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(visualSpec.borderWidth, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        ThemeEyebrowLabel(text = "PICK YOUR VIBE")
+                                        ThemeLedDot(color = visualSpec.ledAccent, size = 7.dp, glow = true)
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        DesignTheme.entries.forEach { theme ->
+                                            val isSelected = theme == selectedTheme
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = { onSelectDesignTheme(theme) },
+                                                leadingIcon = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(12.dp)
+                                                            .clip(CircleShape)
+                                                            .background(theme.darkPrimaryPreview),
+                                                    )
+                                                },
+                                                label = { Text(theme.label, maxLines = 1) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("onboarding_theme_${theme.name.lowercase()}"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         1 -> PermissionStep(
                             checklist = checklist,
                             onToggleNotificationAccess = { onToggleChecklist("notificationAccess") },
@@ -200,9 +260,11 @@ fun OnboardingScreen(
                         )
                         2 -> PresetsAndKeepAliveStep(
                             activePreset = activePreset,
+                            smartProfiles = smartProfiles,
                             checklist = checklist,
                             hyperOsProfile = hyperOsProfile,
                             onApplyPreset = onApplyPreset,
+                            onUpdateSmartProfiles = onUpdateSmartProfiles,
                             onSetHyperOsProfile = onSetHyperOsProfile,
                             onToggleChecklist = onToggleChecklist,
                         )
@@ -409,21 +471,36 @@ private fun PermissionStep(
 @Composable
 private fun PresetsAndKeepAliveStep(
     activePreset: CapPreset?,
+    smartProfiles: SmartProtectionProfiles,
     checklist: KeepAliveChecklist,
     hyperOsProfile: HyperOsProfile,
     onApplyPreset: (CapPreset) -> Unit,
+    onUpdateSmartProfiles: ((SmartProtectionProfiles) -> SmartProtectionProfiles) -> Unit,
     onSetHyperOsProfile: (HyperOsProfile) -> Unit,
     onToggleChecklist: (String) -> Unit,
 ) {
     Text(
-        text = "Starter preset & keep-alive",
+        text = "Smart profiles & preset",
         style = MaterialTheme.typography.headlineMedium,
         color = MaterialTheme.colorScheme.onSurface,
     )
     Text(
-        text = "Pick a calm baseline preset. Calls, alarms, banking apps, and detected OTPs bypass caps automatically.",
+        text = "Skip per-app setup. Smart shields keep music playback, navigation, timers, calls, and OTPs safe automatically.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    SmartRuleProfilesCard(
+        profiles = smartProfiles,
+        onUpdateProfiles = onUpdateSmartProfiles,
+        headerTitle = "Auto-protection profiles",
+        headerSubtitle = "Adjust anytime in Settings. Recommended shields are already ON.",
+    )
+
+    Text(
+        text = "Starter capping preset",
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
     )
 
     CapPreset.entries.forEach { preset ->

@@ -15,10 +15,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.SmartProtectionProfiles
 import com.example.data.db.FilterVerdict
 import com.example.data.db.NotiCapRepository
 import com.example.util.DeviceIntegration
 import com.example.util.HealthCheckHelper
+import com.example.util.SmartRuleEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,16 +31,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class NotiCapListenerService : NotificationListenerService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var repository: NotiCapRepository
+    @Volatile private var cachedProfiles: SmartProtectionProfiles = SmartProtectionProfiles()
+    @Volatile private var cachedDefaultSmsPkg: String? = null
+    @Volatile private var defaultSmsCacheExpiresAtMs: Long = 0L
+    @Volatile private var lastActiveScanAtMs: Long = 0L
+    private val pendingDuplicates = AtomicInteger(0)
+    private val flushScheduled = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
         repository = NotiCapRepository(applicationContext)
         DeviceIntegration.createNotificationChannels(applicationContext)
+        scope.launch {
+            repository.preferences.prefsFlow.collect { prefs ->
+                cachedProfiles = prefs.smartProfiles
+            }
+        }
     }
 
     override fun onListenerConnected() {
@@ -72,10 +87,23 @@ class NotiCapListenerService : NotificationListenerService() {
 
         if (pkg == packageName) return
 
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        val isCallOrAlarm = notification.category == Notification.CATEGORY_CALL ||
-            notification.category == Notification.CATEGORY_ALARM
-        if (sbn.isOngoing && !isCallOrAlarm) return
+        val profiles = cachedProfiles
+        val bypassReason = SmartRuleEngine.listenerBypassReason(
+            profiles = profiles,
+            packageName = pkg,
+            notification = notification,
+            isOngoing = sbn.isOngoing,
+            isClearable = sbn.isClearable,
+        )
+        // Always bypass group summaries, media playback controls, live timers/navigation,
+        // ongoing/foreground services, and protected calls/alarms BEFORE duplicate counting
+        // or cancellation so music players never pause and live updates stay intact.
+        if (bypassReason != null) {
+            if (bypassReason == "Call or alarm protected") {
+                Log.d(TAG, "Protected call/alarm allowed from $pkg")
+            }
+            return
+        }
 
         val conversationTitle = extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
         val rawTitle = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
@@ -111,17 +139,8 @@ class NotiCapListenerService : NotificationListenerService() {
         synchronized(lastPostedHashByKey) {
             val prev = lastPostedHashByKey[sbn.key]
             if (prev == contentHash) {
-                scope.launch {
-                    val p = repository.preferences.getOnce()
-                    repository.preferences.update { ed ->
-                        ed.setEngineCounters(
-                            dateKey = p.usageDateKey,
-                            dup = p.duplicatesSuppressedToday + 1,
-                            bursts = p.burstsCoalescedToday,
-                            otp = p.otpFailOpensToday,
-                        )
-                    }
-                }
+                pendingDuplicates.incrementAndGet()
+                scheduleDuplicateFlush()
                 return
             }
             lastPostedHashByKey[sbn.key] = contentHash
@@ -227,9 +246,19 @@ class NotiCapListenerService : NotificationListenerService() {
             notification.visibility == Notification.VISIBILITY_PRIVATE
     }
 
-    private fun isDefaultSmsPackage(context: Context, packageName: String): Boolean =
-        runCatching { Telephony.Sms.getDefaultSmsPackage(context) == packageName }
-            .getOrDefault(false)
+    private fun isDefaultSmsPackage(context: Context, packageName: String): Boolean {
+        val now = System.currentTimeMillis()
+        val cached = cachedDefaultSmsPkg
+        val defaultPkg = if (cached != null && now < defaultSmsCacheExpiresAtMs) {
+            cached
+        } else {
+            runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull().also {
+                cachedDefaultSmsPkg = it
+                defaultSmsCacheExpiresAtMs = now + 5L * 60_000L
+            }
+        }
+        return defaultPkg == packageName
+    }
 
     override fun onNotificationRemoved(
         sbn: StatusBarNotification?,
@@ -253,15 +282,40 @@ class NotiCapListenerService : NotificationListenerService() {
         }
     }
 
+    private fun scheduleDuplicateFlush() {
+        if (!flushScheduled.compareAndSet(false, true)) return
+        scope.launch {
+            delay(6_000L)
+            flushPendingDuplicates()
+        }
+    }
+
+    private suspend fun flushPendingDuplicates() {
+        flushScheduled.set(false)
+        val delta = pendingDuplicates.getAndSet(0)
+        if (delta <= 0) return
+        repository.preferences.incrementDuplicatesSuppressed(delta)
+    }
+
     private suspend fun cancelNotificationWithRetry(key: String) {
-        synchronized(recentlyCanceledKeys) { recentlyCanceledKeys[key] = System.currentTimeMillis() }
+        val now = System.currentTimeMillis()
+        val recentlyAttempted = synchronized(recentlyCanceledKeys) {
+            val prev = recentlyCanceledKeys[key]
+            recentlyCanceledKeys[key] = now
+            prev != null && (now - prev) < 300L
+        }
         runCatching { cancelNotification(key) }
-        delay(80L)
+        if (recentlyAttempted) return
+        delay(180L)
+        // Throttle full activeNotifications Binder IPC scans to protect battery during notification bursts
+        val checkNow = System.currentTimeMillis()
+        if (checkNow - lastActiveScanAtMs < 1_500L) return
+        lastActiveScanAtMs = checkNow
         val stillActive = runCatching {
             activeNotifications?.any { it.key == key } == true
         }.getOrDefault(false)
         if (stillActive) {
-            synchronized(recentlyCanceledKeys) { recentlyCanceledKeys[key] = System.currentTimeMillis() }
+            synchronized(recentlyCanceledKeys) { recentlyCanceledKeys[key] = checkNow }
             runCatching { cancelNotification(key) }
         }
     }
@@ -292,6 +346,14 @@ class NotiCapListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        val remaining = pendingDuplicates.getAndSet(0)
+        if (remaining > 0) {
+            // Use an independent scope so scope.cancel() below does not abort the final flush write
+            val prefs = repository.preferences
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { prefs.incrementDuplicatesSuppressed(remaining) }
+            }
+        }
         super.onDestroy()
         scope.cancel()
     }

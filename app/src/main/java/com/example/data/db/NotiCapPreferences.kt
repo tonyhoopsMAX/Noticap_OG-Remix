@@ -18,8 +18,11 @@ import com.example.data.FestivalModeOverride
 import com.example.data.HyperOsProfile
 import com.example.data.LimitWindow
 import com.example.data.RecurringFocusSchedule
+import com.example.data.SmartProtectionProfiles
 import com.example.data.SoundPack
-import com.example.ui.theme.AccentPalette
+import com.example.data.UserPreset
+import com.example.util.PresetsManager
+import com.example.ui.theme.DesignTheme
 import com.example.ui.theme.AppFontStyle
 import com.example.ui.theme.ThemeMode
 import com.example.util.AppLanguage
@@ -54,6 +57,9 @@ data class StoredPreferences(
     val repeatBreakthroughEnabled: Boolean = true,
     val autoPurgeDays: Int = 30,
     val smartDigestEnabled: Boolean = true,
+    val smartProfiles: SmartProtectionProfiles = SmartProtectionProfiles(),
+    val userPresets: List<UserPreset> = emptyList(),
+    val activeUserPresetId: String? = null,
     val digestSlots: Set<DigestSlot> = setOf(DigestSlot.MORNING, DigestSlot.EVENING),
     val biometricLockEnabled: Boolean = false,
     val usageDateKey: String = todayKey(),
@@ -63,7 +69,7 @@ data class StoredPreferences(
     val lastProbeLatencyMs: Long = -1L,
     // Appearance, Language, Country, Fonts & Sounds
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val accentPalette: AccentPalette = AccentPalette.OCEAN,
+    val designTheme: DesignTheme = DesignTheme.TACTILE_SYNTH,
     val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val countryCode: String = "GLOBAL",
     val appFontStyle: AppFontStyle = AppFontStyle.DEFAULT,
@@ -92,6 +98,7 @@ data class StoredPreferences(
     val leaderboardPublic: Boolean = true,
     val autoUpdateEnabled: Boolean = true,
     val lastSeenChangelogVersion: String = "",
+    val dismissedHomeWhatsNewVersion: String = "",
 ) {
     companion object {
         fun todayKey(nowMs: Long = System.currentTimeMillis()): String =
@@ -100,6 +107,11 @@ data class StoredPreferences(
 }
 
 class NotiCapPreferences(private val context: Context) {
+
+    @Volatile private var lastPresetsRaw: String? = null
+    @Volatile private var lastPresetsParsed: List<UserPreset> = emptyList()
+    @Volatile private var lastSchedulesRaw: String? = null
+    @Volatile private var lastSchedulesParsed: List<RecurringFocusSchedule> = emptyList()
 
     private object Keys {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
@@ -119,6 +131,14 @@ class NotiCapPreferences(private val context: Context) {
         val REPEAT_BREAKTHROUGH_ENABLED = booleanPreferencesKey("repeat_breakthrough_enabled")
         val AUTO_PURGE_DAYS = intPreferencesKey("auto_purge_days")
         val SMART_DIGEST_ENABLED = booleanPreferencesKey("smart_digest_enabled")
+        val PROTECT_MEDIA_PLAYBACK = booleanPreferencesKey("protect_media_playback")
+        val PROTECT_LIVE_ACTIVITIES = booleanPreferencesKey("protect_live_activities")
+        val PROTECT_ONGOING_SERVICES = booleanPreferencesKey("protect_ongoing_services")
+        val PROTECT_CALLS_ALARMS = booleanPreferencesKey("protect_calls_alarms")
+        val PROTECT_OTP_BANKING = booleanPreferencesKey("protect_otp_banking")
+        val AUTO_CAP_NOISY = booleanPreferencesKey("auto_cap_noisy_categories")
+        val USER_PRESETS_JSON = stringPreferencesKey("user_presets_json")
+        val ACTIVE_USER_PRESET_ID = stringPreferencesKey("active_user_preset_id")
         val DIGEST_SLOTS_CSV = stringPreferencesKey("digest_slots_csv")
         val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val USAGE_DATE_KEY = stringPreferencesKey("usage_date_key")
@@ -152,6 +172,7 @@ class NotiCapPreferences(private val context: Context) {
         val LEADERBOARD_PUBLIC = booleanPreferencesKey("leaderboard_public")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
         val LAST_SEEN_CHANGELOG_VERSION = stringPreferencesKey("last_seen_changelog_version")
+        val DISMISSED_WHATS_NEW_VERSION = stringPreferencesKey("dismissed_whats_new_version")
     }
 
     val prefsFlow: Flow<StoredPreferences> = context.notiCapDataStore.data.map { p ->
@@ -206,6 +227,26 @@ class NotiCapPreferences(private val context: Context) {
             repeatBreakthroughEnabled = p[Keys.REPEAT_BREAKTHROUGH_ENABLED] ?: true,
             autoPurgeDays = p[Keys.AUTO_PURGE_DAYS] ?: 30,
             smartDigestEnabled = p[Keys.SMART_DIGEST_ENABLED] ?: true,
+            smartProfiles = SmartProtectionProfiles(
+                protectMediaPlayback = p[Keys.PROTECT_MEDIA_PLAYBACK] ?: true,
+                protectLiveActivities = p[Keys.PROTECT_LIVE_ACTIVITIES] ?: true,
+                protectOngoingServices = p[Keys.PROTECT_ONGOING_SERVICES] ?: true,
+                protectCallsAlarms = p[Keys.PROTECT_CALLS_ALARMS] ?: true,
+                protectOtpBanking = p[Keys.PROTECT_OTP_BANKING] ?: true,
+                autoCapNoisyCategories = p[Keys.AUTO_CAP_NOISY] ?: true,
+            ),
+            userPresets = run {
+                val raw = p[Keys.USER_PRESETS_JSON].orEmpty()
+                if (raw === lastPresetsRaw || raw == lastPresetsRaw) {
+                    lastPresetsParsed
+                } else {
+                    PresetsManager.decodeList(raw).also {
+                        lastPresetsRaw = raw
+                        lastPresetsParsed = it
+                    }
+                }
+            },
+            activeUserPresetId = p[Keys.ACTIVE_USER_PRESET_ID]?.takeIf { it.isNotBlank() },
             digestSlots = digestSlots,
             biometricLockEnabled = p[Keys.BIOMETRIC_LOCK_ENABLED] ?: false,
             usageDateKey = if (isSameDay) savedDate else today,
@@ -216,9 +257,7 @@ class NotiCapPreferences(private val context: Context) {
             themeMode = p[Keys.THEME_MODE]?.let { name ->
                 ThemeMode.entries.firstOrNull { it.name == name }
             } ?: ThemeMode.SYSTEM,
-            accentPalette = p[Keys.ACCENT_PALETTE]?.let { name ->
-                AccentPalette.entries.firstOrNull { it.name == name }
-            } ?: AccentPalette.OCEAN,
+            designTheme = DesignTheme.fromStored(p[Keys.ACCENT_PALETTE]),
             appLanguage = p[Keys.APP_LANGUAGE]?.let { code ->
                 AppLanguage.entries.firstOrNull { it.code == code }
             } ?: AppLanguage.ENGLISH,
@@ -233,7 +272,17 @@ class NotiCapPreferences(private val context: Context) {
             introMelodyEnabled = p[Keys.INTRO_MELODY_ENABLED] ?: true,
             floatingNavBarEnabled = p[Keys.FLOATING_NAV_BAR_ENABLED] ?: true,
             navBarBlurEnabled = p[Keys.NAV_BAR_BLUR_ENABLED] ?: true,
-            recurringFocusSchedules = parseRecurringFocusJson(p[Keys.RECURRING_FOCUS_JSON].orEmpty()),
+            recurringFocusSchedules = run {
+                val raw = p[Keys.RECURRING_FOCUS_JSON].orEmpty()
+                if (raw === lastSchedulesRaw || raw == lastSchedulesRaw) {
+                    lastSchedulesParsed
+                } else {
+                    parseRecurringFocusJson(raw).also {
+                        lastSchedulesRaw = raw
+                        lastSchedulesParsed = it
+                    }
+                }
+            },
             focusStreakDays = p[Keys.FOCUS_STREAK_DAYS] ?: 0,
             lastFocusDateKey = p[Keys.LAST_FOCUS_DATE_KEY] ?: "",
             totalFocusMinutesToday = if (isSameDay) (p[Keys.TOTAL_FOCUS_MINUTES_TODAY] ?: 0) else 0,
@@ -255,6 +304,7 @@ class NotiCapPreferences(private val context: Context) {
             leaderboardPublic = p[Keys.LEADERBOARD_PUBLIC] ?: true,
             autoUpdateEnabled = p[Keys.AUTO_UPDATE_ENABLED] ?: true,
             lastSeenChangelogVersion = p[Keys.LAST_SEEN_CHANGELOG_VERSION] ?: "",
+            dismissedHomeWhatsNewVersion = p[Keys.DISMISSED_WHATS_NEW_VERSION] ?: "",
         )
     }
 
@@ -264,6 +314,24 @@ class NotiCapPreferences(private val context: Context) {
         withContext(Dispatchers.IO) {
             context.notiCapDataStore.edit { prefs ->
                 transform(MutablePrefsEditor(prefs))
+            }
+        }
+    }
+
+    /** Atomically increments duplicate suppression count inside a single DataStore edit. */
+    suspend fun incrementDuplicatesSuppressed(delta: Int) {
+        if (delta <= 0) return
+        withContext(Dispatchers.IO) {
+            val today = StoredPreferences.todayKey()
+            context.notiCapDataStore.edit { prefs ->
+                val savedDate = prefs[Keys.USAGE_DATE_KEY]
+                val current = if (savedDate == today) (prefs[Keys.DUP_SUPPRESSED_TODAY] ?: 0) else 0
+                if (savedDate != today) {
+                    prefs[Keys.USAGE_DATE_KEY] = today
+                    prefs[Keys.BURSTS_COALESCED_TODAY] = 0
+                    prefs[Keys.OTP_FAILOPENS_TODAY] = 0
+                }
+                prefs[Keys.DUP_SUPPRESSED_TODAY] = (current + delta).coerceAtLeast(0)
             }
         }
     }
@@ -292,6 +360,21 @@ class NotiCapPreferences(private val context: Context) {
         fun setRepeatBreakthroughEnabled(enabled: Boolean) { prefs[Keys.REPEAT_BREAKTHROUGH_ENABLED] = enabled }
         fun setAutoPurgeDays(days: Int) { prefs[Keys.AUTO_PURGE_DAYS] = days.coerceIn(0, 90) }
         fun setSmartDigestEnabled(enabled: Boolean) { prefs[Keys.SMART_DIGEST_ENABLED] = enabled }
+        fun setSmartProfiles(profiles: SmartProtectionProfiles) {
+            prefs[Keys.PROTECT_MEDIA_PLAYBACK] = profiles.protectMediaPlayback
+            prefs[Keys.PROTECT_LIVE_ACTIVITIES] = profiles.protectLiveActivities
+            prefs[Keys.PROTECT_ONGOING_SERVICES] = profiles.protectOngoingServices
+            prefs[Keys.PROTECT_CALLS_ALARMS] = profiles.protectCallsAlarms
+            prefs[Keys.PROTECT_OTP_BANKING] = profiles.protectOtpBanking
+            prefs[Keys.AUTO_CAP_NOISY] = profiles.autoCapNoisyCategories
+        }
+        fun setUserPresets(presets: List<UserPreset>) {
+            prefs[Keys.USER_PRESETS_JSON] = PresetsManager.encodeList(presets)
+        }
+        fun setActiveUserPresetId(id: String?) {
+            if (id.isNullOrBlank()) prefs.remove(Keys.ACTIVE_USER_PRESET_ID)
+            else prefs[Keys.ACTIVE_USER_PRESET_ID] = id
+        }
         fun setDigestSlots(slots: Set<DigestSlot>) {
             prefs[Keys.DIGEST_SLOTS_CSV] = slots.joinToString(",") { it.name }
         }
@@ -304,7 +387,7 @@ class NotiCapPreferences(private val context: Context) {
         }
         fun setLastProbeLatencyMs(latencyMs: Long) { prefs[Keys.LAST_PROBE_LATENCY_MS] = latencyMs }
         fun setThemeMode(mode: ThemeMode) { prefs[Keys.THEME_MODE] = mode.name }
-        fun setAccentPalette(palette: AccentPalette) { prefs[Keys.ACCENT_PALETTE] = palette.name }
+        fun setDesignTheme(theme: DesignTheme) { prefs[Keys.ACCENT_PALETTE] = theme.name }
         fun setAppLanguage(language: AppLanguage) { prefs[Keys.APP_LANGUAGE] = language.code }
         fun setCountryCode(code: String) { prefs[Keys.COUNTRY_CODE] = code.ifBlank { "GLOBAL" } }
         fun setAppFontStyle(style: AppFontStyle) { prefs[Keys.APP_FONT_STYLE] = style.name }
@@ -340,6 +423,7 @@ class NotiCapPreferences(private val context: Context) {
         }
         fun setAutoUpdateEnabled(enabled: Boolean) { prefs[Keys.AUTO_UPDATE_ENABLED] = enabled }
         fun setLastSeenChangelogVersion(version: String) { prefs[Keys.LAST_SEEN_CHANGELOG_VERSION] = version }
+        fun setDismissedHomeWhatsNewVersion(version: String) { prefs[Keys.DISMISSED_WHATS_NEW_VERSION] = version }
     }
 
     companion object {

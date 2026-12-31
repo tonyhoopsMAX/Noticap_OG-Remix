@@ -82,6 +82,8 @@ import com.example.ui.components.SegmentedPosition
 import com.example.ui.components.TemporaryPassSheet
 import com.example.ui.components.segmentedPositionFor
 import com.example.ui.components.segmentedShape
+import com.example.ui.components.ThemeCanvasBackdrop
+import com.example.ui.components.ThemeEyebrowLabel
 import com.example.ui.theme.LocalSemanticColors
 
 private enum class AppsSort(val label: String) {
@@ -141,6 +143,7 @@ fun AppsScreen(
         }
     }
 
+    ThemeCanvasBackdrop {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
@@ -154,11 +157,17 @@ fun AppsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "Apps",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    ThemeEyebrowLabel(
+                        text = "RULE MATRIX",
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Apps",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
@@ -339,6 +348,7 @@ fun AppsScreen(
                 )
             }
         }
+    }
     }
 
     if (showPresetsSheet) {

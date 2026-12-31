@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -137,22 +138,26 @@ fun ArcadeSheet(
             ) {
                 if (mainTab == 0) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf("Orbit Gate", "Blink Path", "Hue Flow").forEachIndexed { idx, name ->
+                        listOf("Stroop Focus", "Schulte Grid", "Signal Echo").forEachIndexed { idx, name ->
                             FilterChip(
                                 selected = selectedGame == idx,
                                 onClick = { selectedGame = idx },
-                                label = { Text(name) },
-                                modifier = Modifier.testTag("arcade_game_tab_$idx"),
+                                label = { Text(name, maxLines = 1) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("arcade_game_tab_$idx"),
                             )
                         }
                     }
                     when (selectedGame) {
-                        0 -> OrbitGateGame(onEarnCoins = onEarnCoins)
-                        1 -> BlinkPathGame(onEarnCoins = onEarnCoins)
-                        else -> HueFlowGame(onEarnCoins = onEarnCoins)
+                        0 -> StroopFocusGame(onEarnCoins = onEarnCoins)
+                        1 -> SchulteGridGame(onEarnCoins = onEarnCoins)
+                        else -> SignalEchoGame(onEarnCoins = onEarnCoins)
                     }
                 } else {
                     Text(
