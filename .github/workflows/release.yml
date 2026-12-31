@@ -1,0 +1,407 @@
+name: Release NotiCap OG
+
+# Builds the shipping APK and publishes it to the *latest* GitHub Release, with
+# release notes generated from CHANGELOG.md so users can see exactly what the new
+# build and its updates contain.
+#
+# Triggers:
+#   * pushing a version tag (v0.9.1.0, v0.9.2.0, ...)
+#   * manual run: Actions -> "Release NotiCap OG" -> Run workflow
+#
+# Branch pushes are handled by build-apk.yml (verification builds + run artifacts).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (leave blank to use v<versionName>)"
+        required: false
+        type: string
+        default: ""
+      run_tests:
+        description: "Run unit tests before the release build"
+        required: false
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publish the APK to GitHub Releases as the latest release"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & publish NotiCap OG release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" -Dfile.encoding=UTF-8
+      EXPECTED_APPLICATION_ID: com.noticap_re.nipkilabs
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        run: |
+          set -euo pipefail
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk_root" ] || [ ! -d "$sdk_root" ]; then
+            for candidate in /usr/local/lib/android/sdk "$HOME/Android/Sdk" /opt/android-sdk; do
+              if [ -d "$candidate" ]; then
+                sdk_root="$candidate"
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$sdk_root" ] || [ ! -d "$sdk_root" ]; then
+            echo "No preinstalled Android SDK found - downloading cmdline-tools."
+            sdk_root="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$sdk_root/cmdline-tools"
+
+            provisioned=0
+            for ver in 15859902 13114758 11076708 10406996; do
+              archive="$RUNNER_TEMP/cmdline-tools-$ver.zip"
+              if curl -fsSL --retry 3 -o "$archive" \
+                   "https://dl.google.com/android/repository/commandlinetools-linux-${ver}_latest.zip"; then
+                rm -rf "$sdk_root/cmdline-tools/latest"
+                unzip -q "$archive" -d "$sdk_root/cmdline-tools"
+                mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+                rm -f "$archive"
+                provisioned=1
+                echo "Installed cmdline-tools $ver"
+                break
+              fi
+              echo "::warning::cmdline-tools $ver unavailable, trying the next archive"
+              rm -f "$archive"
+            done
+
+            if [ "$provisioned" -ne 1 ]; then
+              echo "::error::Could not download Android cmdline-tools from dl.google.com."
+              exit 1
+            fi
+          fi
+
+          if [ ! -d "$sdk_root/cmdline-tools/latest/bin" ]; then
+            echo "::error::No cmdline-tools found under $sdk_root"
+            exit 1
+          fi
+
+          if [ ! -w "$sdk_root" ]; then
+            echo "::warning::$sdk_root is not writable by $(whoami); fixing ownership"
+            sudo chown -R "$(whoami)" "$sdk_root" || true
+          fi
+
+          {
+            echo "ANDROID_HOME=$sdk_root"
+            echo "ANDROID_SDK_ROOT=$sdk_root"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$sdk_root/cmdline-tools/latest/bin"
+            echo "$sdk_root/platform-tools"
+          } >> "$GITHUB_PATH"
+
+          export ANDROID_HOME="$sdk_root" ANDROID_SDK_ROOT="$sdk_root"
+          export PATH="$sdk_root/cmdline-tools/latest/bin:$sdk_root/platform-tools:$PATH"
+
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            echo "::error::sdkmanager is not on PATH after Android SDK setup"
+            exit 1
+          fi
+          echo "sdkmanager version: $(sdkmanager --version)"
+
+      - name: Accept licenses & install the compile SDK
+        run: |
+          set -euo pipefail
+
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools"
+
+          install_first() {
+            local pkg
+            for pkg in "$@"; do
+              if sdkmanager "$pkg"; then
+                echo "Installed $pkg"
+                return 0
+              fi
+              echo "::warning::$pkg is not available in the SDK repository"
+            done
+            return 1
+          }
+
+          SDK_LEVEL="$(grep -m1 -oE 'release\([0-9]+\)|compileSdk[[:space:]]*=[[:space:]]*[0-9]+' \
+            app/build.gradle.kts | grep -oE '[0-9]+' | head -n1 || true)"
+          SDK_LEVEL="${SDK_LEVEL:-36}"
+          echo "Detected compileSdk level: $SDK_LEVEL"
+
+          DISCOVERED="$(sdkmanager --list 2>/dev/null \
+            | grep -oE "platforms;android-${SDK_LEVEL}[^[:space:]]*" | head -n1 || true)"
+
+          candidates=()
+          if [ -n "$DISCOVERED" ]; then
+            candidates+=("$DISCOVERED")
+          fi
+          candidates+=("platforms;android-${SDK_LEVEL}.0" "platforms;android-${SDK_LEVEL}")
+
+          if ! install_first "${candidates[@]}"; then
+            echo "::error::No Android platform matching compileSdk $SDK_LEVEL could be installed."
+            sdkmanager --list 2>/dev/null | grep -E 'platforms;android-' | head -20 || true
+            exit 1
+          fi
+
+          if ! install_first \
+              "build-tools;${SDK_LEVEL}.0.0" \
+              "build-tools;${SDK_LEVEL}.0.0-rc1" \
+              "build-tools;36.0.0"; then
+            echo "::error::No usable build-tools package could be installed."
+            exit 1
+          fi
+
+          echo "--- installed SDK packages ---"
+          sdkmanager --list_installed
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Ensure secrets env fallback exists
+        run: |
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then cp .env.example .env; else touch .env; fi
+          fi
+
+      - name: Read version, application id and release tag
+        id: meta
+        run: |
+          set -euo pipefail
+
+          VERSION_NAME="$(grep -m1 'versionName' app/build.gradle.kts \
+            | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/' | tr -cd 'A-Za-z0-9._-')"
+          VERSION_NAME="${VERSION_NAME:-0.9.1.0}"
+
+          APPLICATION_ID="$(grep -m1 'applicationId' app/build.gradle.kts \
+            | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/')"
+          APPLICATION_ID="${APPLICATION_ID:-$EXPECTED_APPLICATION_ID}"
+          VERSION_CODE="$(( GITHUB_RUN_NUMBER + 100 ))"
+
+          INPUT_TAG="${{ inputs.tag || '' }}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v${VERSION_NAME}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+
+          if [ "$TAG" != "v${VERSION_NAME}" ]; then
+            echo "::error::Release tag '$TAG' does not match versionName '${VERSION_NAME}' in app/build.gradle.kts. Bump the version or use tag v${VERSION_NAME}."
+            exit 1
+          fi
+
+          if [ "$APPLICATION_ID" != "$EXPECTED_APPLICATION_ID" ]; then
+            echo "::error::applicationId is '$APPLICATION_ID' but '$EXPECTED_APPLICATION_ID' is required."
+            exit 1
+          fi
+
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null || true)"
+          if [ "$PREVIOUS_TAG" = "$TAG" ]; then PREVIOUS_TAG=""; fi
+
+          APK_NAME="NotiCap-OG-v${VERSION_NAME}.apk"
+          RELEASE_TITLE="NotiCap OG v${VERSION_NAME}"
+
+          {
+            echo "version_name=$VERSION_NAME"
+            echo "version_code=$VERSION_CODE"
+            echo "application_id=$APPLICATION_ID"
+            echo "tag=$TAG"
+            echo "previous_tag=$PREVIOUS_TAG"
+            echo "apk_name=$APK_NAME"
+            echo "release_title=$RELEASE_TITLE"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Releasing $RELEASE_TITLE (build $VERSION_CODE) as $TAG for $APPLICATION_ID"
+
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -s debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Restored debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fallback debug.keystore"
+            fi
+          fi
+
+      - name: Prepare the release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+            if [ ! -s app/release.keystore ]; then
+              echo "::error::Decoded keystore is empty - ANDROID_KEYSTORE_BASE64 must hold the single-line base64 of the .jks file."
+              exit 1
+            fi
+            {
+              echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=noticap"
+            } >> "$GITHUB_ENV"
+            echo "Signing with the production keystore from secrets."
+          else
+            cp debug.keystore app/release.keystore
+            {
+              echo "KEYSTORE_PASSWORD=android"
+              echo "KEY_ALIAS=androiddebugkey"
+            } >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set, so this release is signed with the stable beta key. Set the secret to switch to your production keystore."
+          fi
+          echo "KEYSTORE_PATH=release.keystore" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p build-logs
+          GRADLE_LOG_FILE=build-logs/testDebugUnitTest.log \
+            bash .github/scripts/gradle-log.sh ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace
+
+      - name: Build release APK
+        run: |
+          set -o pipefail
+          mkdir -p build-logs
+          GRADLE_LOG_FILE=build-logs/assembleRelease.log \
+            bash .github/scripts/gradle-log.sh ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --stacktrace
+
+      - name: Verify APK package name and version
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          SRC_APK="$(find app/build/outputs/apk/release -name '*.apk' ! -name '*unsigned*' | head -n1 || true)"
+          if [ -z "$SRC_APK" ] || [ ! -f "$SRC_APK" ]; then
+            echo "::error::Release APK not found under app/build/outputs/apk/release"
+            find app/build/outputs -name '*.apk' 2>/dev/null || true
+            exit 1
+          fi
+          APK_PATH="dist/${{ steps.meta.outputs.apk_name }}"
+          cp "$SRC_APK" "$APK_PATH"
+          ls -lh "$APK_PATH"
+
+          EXPECTED_PACKAGE="${{ steps.meta.outputs.application_id }}" \
+          EXPECTED_VERSION="${{ steps.meta.outputs.version_name }}" \
+            bash .github/scripts/verify-apk.sh "$APK_PATH"
+
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+        id: apk
+
+      - name: Generate release notes
+        run: |
+          VERSION="${{ steps.meta.outputs.version_name }}" \
+          TAG="${{ steps.meta.outputs.tag }}" \
+          APK_PATH="${{ steps.apk.outputs.apk_path }}" \
+          APPLICATION_ID="${{ steps.meta.outputs.application_id }}" \
+          VERSION_CODE="${{ steps.meta.outputs.version_code }}" \
+          PREVIOUS_TAG="${{ steps.meta.outputs.previous_tag }}" \
+          CHANGELOG="CHANGELOG.md" \
+            bash .github/scripts/release-notes.sh dist/release-notes.md
+
+          {
+            echo "## NotiCap OG v${{ steps.meta.outputs.version_name }}"
+            echo
+            cat dist/release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release APK as a run artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: NotiCap-OG-v${{ steps.meta.outputs.version_name }}-release
+          path: ${{ steps.apk.outputs.apk_path }}
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload build and test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-build-logs
+          path: |
+            build-logs/
+            dist/release-notes.md
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Publish the latest GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          TAG="${{ steps.meta.outputs.tag }}"
+          TITLE="${{ steps.meta.outputs.release_title }}"
+          APK="${{ steps.apk.outputs.apk_path }}"
+          NOTES="dist/release-notes.md"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - refreshing its notes and asset."
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES" --latest --prerelease=false
+          else
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" "$APK" \
+                --title "$TITLE" \
+                --notes-file "$NOTES" \
+                --latest \
+                --prerelease=false
+            else
+              gh release create "$TAG" "$APK" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --notes-file "$NOTES" \
+                --latest \
+                --prerelease=false
+            fi
+          fi
+
+          echo "### Published release" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          gh release view "$TAG" --json url,name,tagName,isPrerelease \
+            --template '{{.name}} ({{.tagName}}) → {{.url}}{{"\n"}}' >> "$GITHUB_STEP_SUMMARY" || true

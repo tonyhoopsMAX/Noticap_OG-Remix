@@ -9,15 +9,15 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.noticap_re.nipkilabs"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.noticap.kzsujm"
+    applicationId = "com.noticap_re.nipkilabs"
     minSdk = 24
     targetSdk = 37
     versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0) + 100
-    versionName = "0.9.0"
+    versionName = "0.9.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -45,13 +45,12 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
+      // Signed with the production keystore when the CI secrets are present, otherwise with the
+      // stable beta key committed to the repo (see .github/workflows/release.yml).
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
+      // Debug builds reuse the committed stable key so they update in place across builds.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
   }

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "NotiCap Next"
+rootProject.name = "NotiCap OG"
 
 include(":app")

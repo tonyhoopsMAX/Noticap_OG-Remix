@@ -65,7 +65,7 @@ Uncomment this table and drag-and-drop 4 screenshots in GitHub's web editor!
 
 ## Download & Install
 
-1. Go to [**GitHub Releases**](https://github.com/tonyhoopsMAX/Noticap_OG-Remix/releases) and download the latest `.apk` (CI publishes a **pre-release** for every build — see [How builds are shipped](#how-builds-are-shipped-cicd) below).
+1. Go to [**GitHub Releases**](https://github.com/tonyhoopsMAX/Noticap_OG-Remix/releases) and download the latest `.apk` from the **Latest** release (see [How builds are shipped](#how-builds-are-shipped-cicd) below).
 2. Open the APK and allow **Install unknown apps** if prompted.
 3. Open **NotiCap** and follow the 5-step setup to grant **Notification Access** (the single core permission).
 
@@ -76,12 +76,29 @@ Uncomment this table and drag-and-drop 4 screenshots in GitHub's web editor!
 
 ## How builds are shipped (CI/CD)
 
-Every push and pull request automatically builds and verifies the app with [GitHub Actions](https://github.com/tonyhoopsMAX/Noticap_OG-Remix/actions) ([`build-apk.yml`](.github/workflows/build-apk.yml)):
+The app ships through two [GitHub Actions](https://github.com/tonyhoopsMAX/Noticap_OG-Remix/actions) workflows:
 
-- **Debug APK on every push/PR** — unit tests run first (report-only, they never block the APK), then `:app:assembleDebug` produces a signed debug APK attached as a run artifact.
-- **Release builds on demand** — trigger the workflow manually (*Actions → Build NotiCap Next APK → Run workflow*) or push a `v*` tag. A release APK is attached to the run and **published to GitHub Releases as a pre-release** so you can install it over the previous build.
+**1. [`build-apk.yml`](.github/workflows/build-apk.yml) — verification builds**
+
+- **Debug APK on every push/PR** — unit tests run first (report-only, they never block the APK), then `:app:assembleDebug` produces a signed debug APK attached as a run artifact, so a branch can be inspected before it ships.
+
+**2. [`release.yml`](.github/workflows/release.yml) — shipping releases**
+
+- Runs on a `v*` tag push (e.g. `v0.9.1.0`) or manually via *Actions → Release NotiCap OG → Run workflow*.
+- Builds `:app:assembleRelease`, then **verifies the APK**: the run fails unless the APK declares the application ID `com.noticap_re.nipkilabs` and the `versionName` from `app/build.gradle.kts`.
+- **Publishes to GitHub Releases and marks it the Latest release**, attaching `NotiCap-OG-v<version>.apk`.
+- **Release notes are generated from [`CHANGELOG.md`](./CHANGELOG.md)** plus the live build facts (version code, APK size, SHA-256, commit), so every release tells you what the new app and its updates contain.
+- The tag **must match** `versionName` — the workflow refuses to publish a mismatched build.
+
+**Signing**
+
 - **Stable signing key** — builds sign with a committed, stable (public-by-design) debug key, so every new APK updates the previous one in place instead of failing with "App not installed".
 - **Production signing** — set the `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` repository secrets to switch release builds to your production keystore automatically. Until then, release builds fall back to the stable beta key.
+
+**App identity**
+
+- Application ID: **`com.noticap_re.nipkilabs`** (declared in [`app/build.gradle.kts`](./app/build.gradle.kts), so it lands in the merged `AndroidManifest.xml` of every APK).
+- Version: **`0.9.1.0`** — see [`CHANGELOG.md`](./CHANGELOG.md) for what's inside.
 
 ---
 
@@ -109,7 +126,7 @@ Any Android app distributed outside the Google Play Store triggers this generic 
 </details>
 
 <details>
-<summary><b>Known Limitations (v0.9.0 Early Beta)</b></summary>
+<summary><b>Known Limitations (v0.9.1.0 Early Beta)</b></summary>
 <ul>
 <li><b>Brief OS chime on Android 15+:</b> On certain devices, Android may play a split-second notification sound before NotiCap intercepts and holds the alert.</li>
 <li><b>Aggressive OEM battery savers:</b> Brands like Xiaomi and Samsung may stop background listeners unless you complete the in-app battery keep-alive checklist.</li>
@@ -130,7 +147,7 @@ Read the full details in [**PRIVACY.md**](./PRIVACY.md).
 
 ## Feedback & Bug Reports
 
-**NotiCap OG** is a **free indie project** currently in Early Beta (`v0.9.0`). Your honest feedback directly shapes `v1.0`!
+**NotiCap OG** is a **free indie project** currently in Early Beta (`v0.9.1.0`). Your honest feedback directly shapes `v1.0`!
 
 - **Quick Feedback (2 mins):** [**Fill the Feedback Form**](https://forms.gle/DvqyLst17m16hsPq7)
 - **Technical Bug Reports:** [**Open a GitHub Issue**](https://github.com/tonyhoopsMAX/Noticap_OG-Remix/issues)

@@ -62,8 +62,8 @@
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.widget.ACTION_TOGGLE_MASTER" />
-                <action android:name="com.example.widget.ACTION_TOGGLE_FOCUS" />
+                <action android:name="com.noticap_re.nipkilabs.widget.ACTION_TOGGLE_MASTER" />
+                <action android:name="com.noticap_re.nipkilabs.widget.ACTION_TOGGLE_FOCUS" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

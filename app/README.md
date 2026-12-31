@@ -18,7 +18,7 @@ Most phones give you two choices: get spammed all day, or mute an app completely
 
 ──────────────────────────────────
 
-### THIS IS A BETA (v0.9.0) — AND I NEED YOUR HELP.
+### THIS IS A BETA (v0.9.1.0) — AND I NEED YOUR HELP.
 
 I'm one dev testing this across as many phones as I can. After using it a few days, please tell me:
 

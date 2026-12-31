@@ -1,7 +1,7 @@
 # Privacy Policy for NotiCap
 
 **Last updated:** December 25, 2026  
-**Developer:** Indie Developer (Beta v0.9.0)
+**Developer:** Indie Developer (Beta v0.9.1.0)
 
 NotiCap is designed from the ground up with **strict privacy by design**. 
 

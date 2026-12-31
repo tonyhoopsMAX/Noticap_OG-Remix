@@ -1,11 +1,12 @@
-name: Build NotiCap Next APK
+name: Build NotiCap OG APK
+
+# Continuous verification build: every push and pull request gets a debug APK
+# artifact. Tagged, user-facing releases are built and published by release.yml.
 
 on:
   push:
     branches:
       - "**"
-    tags:
-      - "v*"
   pull_request:
     branches:
       - "**"
@@ -44,7 +45,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build NotiCap Next APK
+    name: Build NotiCap OG APK
     runs-on: ubuntu-latest
 
     env:
@@ -426,7 +427,8 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish APK to GitHub Releases as a pre-release
-        if: ${{ inputs.publish_release || startsWith(github.ref, 'refs/tags/') }}
+        # Opt-in only: stable releases are published by .github/workflows/release.yml.
+        if: ${{ inputs.publish_release == true }}
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
