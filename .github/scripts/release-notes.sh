@@ -89,12 +89,16 @@ mkdir -p "$(dirname "$OUTPUT")"
 
   if [ -n "$PREVIOUS_TAG" ]; then
     COMMITS="$(git log --no-merges --pretty='- %s (`%h`)' "${PREVIOUS_TAG}..HEAD" 2>/dev/null | head -40 || true)"
-    if [ -n "${COMMITS//[$' \t\n']/}" ]; then
-      echo
-      echo "### Commits since ${PREVIOUS_TAG}"
-      echo
-      printf '%s\n' "$COMMITS"
-    fi
+    HEADING="### Commits since ${PREVIOUS_TAG}"
+  else
+    COMMITS="$(git log --no-merges --pretty='- %s (`%h`)' -n 10 HEAD 2>/dev/null || true)"
+    HEADING="### Commits in this build"
+  fi
+  if [ -n "${COMMITS//[$' \t\n']/}" ]; then
+    echo
+    echo "$HEADING"
+    echo
+    printf '%s\n' "$COMMITS"
   fi
 
   echo
